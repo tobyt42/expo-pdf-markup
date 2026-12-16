@@ -226,7 +226,7 @@ enum AnnotationSerializer {
       annotationBounds = combinedRect.insetBy(dx: -padding, dy: -padding)
     }
 
-    let annotation = PDFAnnotation(bounds: annotationBounds, forType: .ink, withProperties: nil)
+    let annotation = InkPDFAnnotation(bounds: annotationBounds, forType: .ink, withProperties: nil)
     annotation.color = color
 
     let border = PDFBorder()

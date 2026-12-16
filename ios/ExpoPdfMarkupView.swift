@@ -9,6 +9,9 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let onAnnotationsChanged = EventDispatcher()
   let onTextInputRequested = EventDispatcher()
 
+  /// Draws ink in tiles above each page (see `InkPDFAnnotation`). Held here because
+  /// `PDFView.pageOverlayViewProvider` is weak.
+  private var inkOverlayProvider: AnyObject?
   private var currentSource: String?
   /// The annotation set last loaded or sent in `onAnnotationsChanged`, used to skip reloading
   /// the view's own write. Read-only outside the view (tests read it) so that only loading and
@@ -76,6 +79,11 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     pdfView.pageBreakMargins = UIEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
     pdfView.backgroundColor = UIColor(white: 0.92, alpha: 1)
 
+    if #available(iOS 16.0, *) {
+      let provider = InkOverlayProvider()
+      pdfView.pageOverlayViewProvider = provider
+      inkOverlayProvider = provider
+    }
     addSubview(pdfView)
 
     if let scrollView = pdfView.subviews.first(where: { $0 is UIScrollView }) as? UIScrollView {
@@ -203,7 +211,16 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       page.addAnnotation(pdfAnnotation)
     }
 
+    refreshInkOverlays()
     updateEditingOverlay()
+  }
+
+  /// Redraws the ink overlays from the pages' current annotations. Overlays also follow ink
+  /// joining or leaving a page on their own; this covers the module's own edits at once.
+  func refreshInkOverlays() {
+    if #available(iOS 16.0, *) {
+      (inkOverlayProvider as? InkOverlayProvider)?.reloadAll()
+    }
   }
 
   func serializeCurrentAnnotations() -> String {
@@ -230,6 +247,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     let json = serializeCurrentAnnotations()
     currentAnnotationsJSON = json
     onAnnotationsChanged(["annotations": json])
+    refreshInkOverlays()
     updateEditingOverlay()
   }
 
@@ -242,6 +260,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
         page.removeAnnotation(annotation)
       }
     }
+    refreshInkOverlays()
     updateEditingOverlay()
   }
 
