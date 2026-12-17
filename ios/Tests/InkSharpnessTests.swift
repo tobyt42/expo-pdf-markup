@@ -53,6 +53,22 @@ final class InkSharpnessTests: XCTestCase {
     XCTAssertLessThan(profile.edgeWidth, 2, "\(profile)")
   }
 
+  @MainActor func testLoadedInkIsDrawnAtScreenResolutionWhenZoomedIn() throws {
+    let harness = try InkRenderHarness(document: InkRenderHarness.blankDocument())
+    defer { harness.tearDown() }
+    harness.view.loadAnnotations(from: Self.inkJSON)
+
+    for zoom: CGFloat in [1, 4] {
+      _ = try harness.render(zoom: zoom, centeredOn: CGPoint(x: 350, y: Self.strokeY))
+      let probe = try harness.pixelRect(of: Self.probe)
+      XCTAssertFalse(try LayerBudget.inkLayers(in: harness, probe: probe).isEmpty, "at \(zoom)x: no layer draws the ink")
+      // A layer drawing ink at fewer pixels per point than the screen shows is magnified on
+      // screen and looks blocky, however sharp the snapshot is.
+      XCTAssertEqual(try LayerBudget.lowResolutionInkLayers(in: harness, probe: probe).map(\.description), [],
+                     "at \(zoom)x: ink must be drawn at the screen's resolution")
+    }
+  }
+
   @MainActor func testLoadedInkKeepsItsPlaceAndWidthAtTheFittedScale() throws {
     let harness = try InkRenderHarness(document: InkRenderHarness.blankDocument())
     defer { harness.tearDown() }
@@ -133,7 +149,7 @@ final class InkSharpnessTests: XCTestCase {
     XCTAssertGreaterThan(profile.samples, 10, file: file, line: line)
     XCTAssertLessThan(profile.edgeWidth, 2, "\(profile)", file: file, line: line)
     // Only the module's bounded overlay tiles draw the stroke: the oversized-layer check
-    // above depends on how large PDFKit makes its annotation layer, which varies by simulator.
+    // above depends on how large PDFKit makes its annotation layer, which varies by iOS version.
     let withoutOverlays = try harness.snapshotHidingInkOverlays()
     XCTAssertLessThan(try InkSharpness.measure(withoutOverlays, region: probe, stroke: .horizontal).peakCoverage, 0.1,
                       "ink must not be drawn through PDFKit's own annotation layer", file: file, line: line)

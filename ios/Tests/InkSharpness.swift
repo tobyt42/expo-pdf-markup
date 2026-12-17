@@ -131,9 +131,10 @@ enum InkSharpness {
 enum LayerBudget {
   /// Stand-in for the device limit. On a physical 3x device PDFKit stops redrawing its
   /// page-sized annotation bitmap once zoomed in (at about 5000x7100 px for an A4 page), so
-  /// ink stays at fitted-zoom resolution. The simulator keeps redrawing up to about 16384 px
-  /// and can't show the failure, so tests assert that no layer drawing ink needs a backing
-  /// store larger than this on a side.
+  /// ink stays at fitted-zoom resolution. An iOS 26 simulator keeps redrawing it up to about
+  /// 16384 px and can't show the failure, so tests assert that no layer drawing ink needs a
+  /// backing store larger than this on a side. (An iOS 27 simulator keeps that bitmap at 1x
+  /// instead: see `lowResolutionInkLayers`.)
   static let maxBackingStoreSide: CGFloat = 4096
 
   struct Store: CustomStringConvertible {
@@ -332,5 +333,63 @@ struct RGBAImage {
     let native = visibleRect.applying(AnnotationCoordinates(page: page).visibleToNative)
     let inView = view.convert(view.pdfView.convert(native, from: page), from: view.pdfView)
     return inView.applying(CGAffineTransform(scaleX: scale, y: scale))
+  }
+}
+
+extension LayerBudget {
+  /// A layer that draws ink seen in a snapshot, with the backing store resolution it has and
+  /// the one it needs to be as sharp as the screen.
+  struct InkLayer: CustomStringConvertible {
+    let layer: String
+    let contentsScale: CGFloat
+    let screenScale: CGFloat
+
+    var description: String {
+      "\(layer) contentsScale \(String(format: "%.2f", contentsScale)), on screen \(String(format: "%.2f", screenScale))"
+    }
+  }
+
+  /// Layers whose backing store has fewer pixels per point than the screen shows them at, and
+  /// that draw ink in `probe` (image pixels of `harness`'s snapshot): hiding such a layer takes
+  /// at least a quarter of the ink out of the probe. On screen, Core Animation magnifies such a
+  /// bitmap, so the ink looks blocky. The snapshot can't show that: `drawHierarchy` draws these
+  /// layers' content again at the snapshot's scale.
+  @MainActor static func lowResolutionInkLayers(in harness: InkRenderHarness, probe: CGRect) throws -> [InkLayer] {
+    try inkLayers(in: harness, probe: probe).filter { $0.contentsScale < $0.screenScale * 0.95 }
+  }
+
+  /// Every layer with content that draws ink in `probe` (see `lowResolutionInkLayers`).
+  @MainActor static func inkLayers(in harness: InkRenderHarness, probe: CGRect) throws -> [InkLayer] {
+    let window = try XCTUnwrap(harness.view.window)
+    let total = try redInk(in: InkSharpness.snapshot(harness.view), region: probe)
+    XCTAssertGreaterThan(total, 10, "no ink in the probe")
+    func layers(_ layer: CALayer) -> [CALayer] {
+      [layer] + (layer.sublayers ?? []).flatMap(layers)
+    }
+    var drawing: [InkLayer] = []
+    for layer in layers(harness.view.pdfView.layer) where layer.contents != nil && !layer.isHidden {
+      layer.isHidden = true
+      let remaining = try redInk(in: InkSharpness.snapshot(harness.view), region: probe)
+      layer.isHidden = false
+      guard remaining < total * 0.75 else { continue }
+      let pointsOnScreen = layer.convert(CGRect(x: 0, y: 0, width: 100, height: 0), to: window.layer).width / 100
+      drawing.append(InkLayer(layer: "\(type(of: layer))", contentsScale: layer.contentsScale,
+                              screenScale: pointsOnScreen * window.screen.scale))
+    }
+    return drawing
+  }
+
+  /// Sum of red-ink coverage (red on white: the green channel's drop) over `region`.
+  private static func redInk(in image: CGImage, region: CGRect) throws -> CGFloat {
+    let pixels = try RGBAImage(image)
+    let clipped = region.integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    var sum: CGFloat = 0
+    for y in Int(clipped.minY) ..< Int(clipped.maxY) {
+      for x in Int(clipped.minX) ..< Int(clipped.maxX) {
+        let rgb = pixels.rgb(x: x, y: y)
+        if rgb.x > 180 { sum += CGFloat(max(0, rgb.x - rgb.y) / 255) }
+      }
+    }
+    return sum
   }
 }
