@@ -139,6 +139,121 @@ final class InkSharpnessTests: XCTestCase {
                       "ink must not be drawn through PDFKit's own annotation layer", file: file, line: line)
   }
 
+  // MARK: - Book mode, rotated and cropped pages
+
+  /// An "L" in visible (interchange) coordinates: a horizontal stroke ending left of a
+  /// vertical one, so position and orientation on screen are both checked.
+  private static let horizontalY: CGFloat = 300
+  private static let verticalX: CGFloat = 380
+  private static let lShapeJSON: String = {
+    var horizontal = AnnotationModel(id: "h", type: "ink", page: 0, color: "#FF0000", createdAt: 123)
+    horizontal.lineWidth = lineWidth
+    horizontal.paths = [[["x": 200, "y": horizontalY], ["x": 350, "y": horizontalY]]]
+    var vertical = AnnotationModel(id: "v", type: "ink", page: 0, color: "#FF0000", createdAt: 123)
+    vertical.lineWidth = lineWidth
+    vertical.paths = [[["x": verticalX, "y": 200], ["x": verticalX, "y": 400]]]
+    return AnnotationSerializer.serialize(AnnotationsData(annotations: [horizontal, vertical]))!
+  }()
+
+  private static let lShapeCenter = CGPoint(x: 340, y: 320)
+  private static let horizontalProbe = CGRect(x: 300, y: horizontalY - 6, width: 30, height: 12)
+  private static let verticalProbe = CGRect(x: verticalX - 6, y: 320, width: 12, height: 40)
+
+  /// Media box at the zero origin, crop box offset on both axes (as in `AnnotationTestFixture`).
+  private static let media = CGSize(width: 800, height: 1000)
+  private static let crop = CGRect(x: 100, y: 80, width: 600, height: 840)
+
+  @MainActor func testLoadedInkOnRotatedCroppedPagesKeepsPlaceAndOrientationAndStaysSharpInContinuousMode() throws {
+    for rotation in [0, 90, 180, 270] {
+      try assertLShapeRendersSharplyInPlace(rotation: rotation, displayMode: "continuous")
+    }
+  }
+
+  @MainActor func testLoadedInkInBookModeKeepsPlaceAndStaysSharpWhenZoomed() throws {
+    try assertLShapeRendersSharplyInPlace(rotation: 0, crop: CGRect(origin: .zero, size: Self.media),
+                                          displayMode: "book")
+  }
+
+  @MainActor func testLoadedInkOnTheNextPageStaysSharpWhenZoomedAfterABookModeTurn() throws {
+    let document = try InkRenderHarness.blankDocument()
+    let second = try XCTUnwrap(InkRenderHarness.blankDocument().page(at: 0))
+    document.insert(second, at: 1)
+    var model = AnnotationModel(id: "ink", type: "ink", page: 1, color: "#FF0000", createdAt: 123)
+    model.lineWidth = Self.lineWidth
+    model.paths = [[["x": 250, "y": Self.strokeY], ["x": 450, "y": Self.strokeY]]]
+    let harness = try InkRenderHarness(document: document)
+    defer { harness.tearDown() }
+    harness.view.setDisplayMode("book")
+    harness.view.loadAnnotations(from: AnnotationSerializer.serialize(AnnotationsData(annotations: [model])))
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+    XCTAssertTrue(harness.view.turnBookPage(.next, from: .key))
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: BookMode.turnDuration + 0.3))
+
+    let zoomed = try harness.render(zoom: 4, centeredOn: CGPoint(x: 350, y: Self.strokeY), page: 1)
+    attach(zoomed, "book mode, second page, 4x zoom")
+    let probe = try harness.pixelRect(of: Self.probe, page: 1)
+    let profile = try InkSharpness.measure(zoomed, region: probe, stroke: .horizontal)
+    XCTAssertGreaterThan(profile.samples, 10, "\(profile)")
+    XCTAssertEqual(profile.strokeWidth, Self.lineWidth * harness.fittedScale * 4 * UIScreen.main.scale,
+                   accuracy: 1, "\(profile)")
+    XCTAssertLessThan(profile.edgeWidth, 2, "\(profile)")
+    XCTAssertEqual(try LayerBudget.oversizedInkLayers(in: harness, probe: probe, stroke: .horizontal)
+      .map(\.description), [])
+  }
+
+  @MainActor func testLoadedInkOnRotatedCroppedPagesKeepsPlaceAndOrientationAndStaysSharpInBookMode() throws {
+    for rotation in [0, 90, 180, 270] {
+      try assertLShapeRendersSharplyInPlace(rotation: rotation, displayMode: "book")
+    }
+  }
+
+  /// Loads the "L" on a blank page, then at the fitted scale and at 4x zoom checks that each
+  /// stroke is where the model puts it, in its orientation, at its width, drawn from bounded
+  /// layers and with crisp edges.
+  @MainActor private func assertLShapeRendersSharplyInPlace(
+    rotation: Int,
+    crop: CGRect = crop,
+    displayMode: String,
+    file: StaticString = #filePath,
+    line: UInt = #line
+  ) throws {
+    let document = try InkRenderHarness.blankDocument(media: Self.media, crop: crop, rotation: rotation)
+    let harness = try InkRenderHarness(document: document)
+    defer { harness.tearDown() }
+    harness.view.setDisplayMode(displayMode)
+    harness.view.loadAnnotations(from: Self.lShapeJSON)
+    let screenScale = UIScreen.main.scale
+    let context = "\(displayMode), rotation \(rotation), crop \(crop)"
+
+    for zoom: CGFloat in [1, 4] {
+      let image = try harness.render(zoom: zoom, centeredOn: Self.lShapeCenter)
+      attach(image, "\(context), zoom \(zoom)")
+      let expectedWidth = Self.lineWidth * harness.fittedScale * zoom * screenScale
+      let horizontalProbe = try harness.pixelRect(of: Self.horizontalProbe)
+      let verticalProbe = try harness.pixelRect(of: Self.verticalProbe)
+      let horizontal = try InkSharpness.measure(image, region: horizontalProbe, stroke: .horizontal)
+      let vertical = try InkSharpness.measure(image, region: verticalProbe, stroke: .vertical)
+      let label = "\(context), zoom \(zoom): horizontal \(horizontal), vertical \(vertical)"
+
+      XCTAssertGreaterThan(horizontal.samples, 10, label, file: file, line: line)
+      XCTAssertGreaterThan(vertical.samples, 10, label, file: file, line: line)
+      // Expected from the model: the horizontal stroke's visible y and the vertical stroke's visible x.
+      let horizontalLine = try harness.pixelRect(of: CGRect(x: 300, y: Self.horizontalY, width: 30, height: 0))
+      let verticalLine = try harness.pixelRect(of: CGRect(x: Self.verticalX, y: 320, width: 0, height: 40))
+      XCTAssertEqual(horizontal.center, horizontalLine.midY, accuracy: 1.5, label, file: file, line: line)
+      XCTAssertEqual(vertical.center, verticalLine.midX, accuracy: 1.5, label, file: file, line: line)
+      XCTAssertEqual(horizontal.strokeWidth, expectedWidth, accuracy: 1, label, file: file, line: line)
+      XCTAssertEqual(vertical.strokeWidth, expectedWidth, accuracy: 1, label, file: file, line: line)
+      XCTAssertLessThan(horizontal.edgeWidth, 2, label, file: file, line: line)
+      XCTAssertLessThan(vertical.edgeWidth, 2, label, file: file, line: line)
+      if zoom > 1 {
+        XCTAssertEqual(try LayerBudget.oversizedInkLayers(in: harness, probe: horizontalProbe, stroke: .horizontal)
+          .map(\.description), [], "\(context): ink must not draw from an oversized backing store",
+          file: file, line: line)
+      }
+    }
+  }
+
   private func attach(_ image: CGImage, _ name: String) {
     let attachment = XCTAttachment(image: UIImage(cgImage: image))
     attachment.name = name

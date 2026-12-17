@@ -238,6 +238,16 @@ struct RGBAImage {
     return try XCTUnwrap(PDFDocument(data: data))
   }
 
+  /// A blank, white page of `media` points with `crop` as its crop box, turned by `rotation`
+  /// degrees clockwise: the visible page differs from the native page in origin and orientation.
+  static func blankDocument(media: CGSize, crop: CGRect, rotation: Int) throws -> PDFDocument {
+    let document = try blankDocument(size: media)
+    let page = try XCTUnwrap(document.page(at: 0))
+    page.setBounds(crop, for: .cropBox)
+    page.rotation = rotation
+    return document
+  }
+
   init(document: PDFDocument) throws {
     self.document = document
     // A window of its own, above anything earlier tests left behind: ink tiles cover only
@@ -274,15 +284,21 @@ struct RGBAImage {
   func render(zoom: CGFloat, centeredOn visiblePoint: CGPoint, page index: Int = 0) throws -> CGImage {
     let page = try XCTUnwrap(document.page(at: index))
     let pdfView = view.pdfView
-    pdfView.scaleFactor = fittedScale * zoom
     pdfView.layoutDocumentView()
+    pdfView.go(to: page)
+    // Zoom after laying out: in book (single page) mode, laying out the document view or
+    // going to a rectangle refits the page.
+    pdfView.scaleFactor = fittedScale * zoom
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.1))
+    // Scroll the point to the middle of the view.
+    let scrollView = try XCTUnwrap(view.pdfScrollView)
     let native = visiblePoint.applying(AnnotationCoordinates(page: page).visibleToNative)
-    let span = CGSize(width: pdfView.bounds.width / pdfView.scaleFactor,
-                      height: pdfView.bounds.height / pdfView.scaleFactor)
-    pdfView.go(to: CGRect(x: native.x - span.width / 2, y: native.y - span.height / 2,
-                          width: span.width, height: span.height), on: page)
+    let target = scrollView.convert(pdfView.convert(native, from: page), from: pdfView)
+    scrollView.contentOffset = CGPoint(x: target.x - scrollView.bounds.width / 2,
+                                       y: target.y - scrollView.bounds.height / 2)
     // PDFKit redraws tiles and annotation layers asynchronously after a zoom.
     RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.0))
+    XCTAssertEqual(pdfView.scaleFactor, fittedScale * zoom, accuracy: 0.001, "harness zoom")
     return try InkSharpness.snapshot(view)
   }
 
