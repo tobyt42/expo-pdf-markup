@@ -9,7 +9,11 @@ final class StampPDFAnnotation: PDFAnnotation {
   private static let textKey = PDFAnnotationKey(rawValue: "_stampText")
   private static let colorKey = PDFAnnotationKey(rawValue: "_color")
 
+  /// Glyph images by text and color. PDFKit draws annotations on several threads at once (the
+  /// live view, thumbnails and the background page analysis of every open document), so every
+  /// access holds `textImageCacheLock`.
   private static var textImageCache: [String: CGImage] = [:]
+  private static let textImageCacheLock = NSLock()
 
   required init?(coder: NSCoder) {
     super.init(coder: coder)
@@ -55,7 +59,7 @@ final class StampPDFAnnotation: PDFAnnotation {
 
   private static func image(forText text: String, colorHex: String) -> CGImage? {
     let cacheKey = "\(text)|\(colorHex)"
-    if let cached = textImageCache[cacheKey] {
+    if let cached = textImageCacheLock.withLock({ textImageCache[cacheKey] }) {
       return cached
     }
     let color = AnnotationSerializer.colorFromHex(colorHex) ?? .black
@@ -69,7 +73,7 @@ final class StampPDFAnnotation: PDFAnnotation {
       (text as NSString).draw(at: origin, withAttributes: attrs)
     }
     guard let cgImage = rendered.cgImage else { return nil }
-    textImageCache[cacheKey] = cgImage
+    textImageCacheLock.withLock { textImageCache[cacheKey] = cgImage }
     return cgImage
   }
 }
