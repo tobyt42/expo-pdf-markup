@@ -29,6 +29,29 @@ final class StampPDFAnnotationTests: XCTestCase {
     XCTAssertLessThan(pixel.b, 50)
   }
 
+  /// PDFKit draws annotations on several threads at once: the live view, thumbnails and the
+  /// background page analysis (text recognition) of every open document. Stamps drawn at the
+  /// same time, half of them with a glyph and color not drawn before, must all still draw.
+  func testStampsDrawnOnManyThreadsAtOnceAllPaint() {
+    let bounds = CGRect(x: 0, y: 0, width: 16, height: 16)
+    let count = 4000
+    let painted = UnsafeMutableBufferPointer<Bool>.allocate(capacity: count)
+    painted.initialize(repeating: false)
+    defer { painted.deallocate() }
+
+    DispatchQueue.concurrentPerform(iterations: count) { index in
+      let annotation = StampPDFAnnotation(bounds: bounds, forType: .stamp, withProperties: nil)
+      annotation.setStampText(index.isMultiple(of: 2) ? "█" : "■")
+      let color = String(format: "#%06X", 0x100000 + index / 4)
+      annotation.setValue(color, forAnnotationKey: PDFAnnotationKey(rawValue: "_color"))
+      guard let context = makeContext(size: bounds.size) else { return }
+      annotation.draw(with: .mediaBox, in: context)
+      painted[index] = hasNonTransparentPixel(context: context, size: bounds.size)
+    }
+
+    XCTAssertEqual(painted.filter { !$0 }.count, 0, "stamps that drew nothing")
+  }
+
   func testDrawWithoutTextDoesNothing() throws {
     let bounds = CGRect(x: 0, y: 0, width: 48, height: 48)
     let annotation = StampPDFAnnotation(bounds: bounds, forType: .stamp, withProperties: nil)
