@@ -84,6 +84,61 @@ final class InkSharpnessTests: XCTestCase {
     XCTAssertEqual(profile.peakCoverage, 0.5, accuracy: 0.1, "ink must be drawn once: \(profile)")
   }
 
+  @MainActor func testInkDrawnAtTheFittedScaleStaysSharpAt4xZoomAndKeepsItsPoints() throws {
+    try assertLiveInkStaysSharpAt4xZoom(drawnAtZoom: 1)
+  }
+
+  @MainActor func testInkDrawnWhileZoomedInStaysSharpAt4xZoomAndKeepsItsPoints() throws {
+    try assertLiveInkStaysSharpAt4xZoom(drawnAtZoom: 4)
+  }
+
+  /// Draws a horizontal stroke through the ink-mode touch path at `zoom`, then checks the
+  /// emitted points and the stroke's sharpness at 4x zoom.
+  @MainActor private func assertLiveInkStaysSharpAt4xZoom(drawnAtZoom zoom: CGFloat,
+                                                          file: StaticString = #filePath, line: UInt = #line) throws {
+    let harness = try InkRenderHarness(document: InkRenderHarness.blankDocument())
+    defer { harness.tearDown() }
+    let center = CGPoint(x: 350, y: Self.strokeY)
+    // Stays on screen at 4x zoom, so every touch lands on the visible page.
+    let drawn = stride(from: 300, through: 400, by: 10).map { CGPoint(x: CGFloat($0), y: Self.strokeY) }
+
+    _ = try harness.render(zoom: zoom, centeredOn: center)
+    harness.view.annotationLineWidth = Self.lineWidth
+    harness.view.setAnnotationMode("ink")
+    let overlay = try XCTUnwrap(harness.view.inkOverlayView, file: file, line: line)
+    let touches = try drawn.map { try harness.displayPoint(of: $0) }
+    overlay.onBegan?(touches[0])
+    touches.dropFirst().forEach { overlay.onMoved?($0) }
+    overlay.onEnded?()
+
+    let saved = try XCTUnwrap(AnnotationSerializer.deserialize(from: harness.view.serializeCurrentAnnotations())?
+      .annotations, file: file, line: line)
+    XCTAssertEqual(saved.count, 1, file: file, line: line)
+    let points = try XCTUnwrap(saved.first?.decodedPaths.first, file: file, line: line)
+    XCTAssertEqual(points.count, drawn.count, file: file, line: line)
+    for (point, expected) in zip(points, drawn) {
+      XCTAssertEqual(point.x, expected.x, accuracy: 0.01, file: file, line: line)
+      XCTAssertEqual(point.y, expected.y, accuracy: 0.01, file: file, line: line)
+    }
+
+    // Ink mode disables scrolling and zooming, so the user leaves it before zooming in.
+    harness.view.setAnnotationMode("none")
+    let zoomed = try harness.render(zoom: 4, centeredOn: center)
+    let probe = try harness.pixelRect(of: Self.probe)
+    let profile = try InkSharpness.measure(zoomed, region: probe, stroke: .horizontal)
+    attach(zoomed, "drawn at \(zoom)x, shown at 4x")
+    XCTAssertEqual(try LayerBudget.oversizedInkLayers(in: harness, probe: probe, stroke: .horizontal)
+      .map(\.description), [], "ink must not draw from a backing store over \(LayerBudget.maxBackingStoreSide) px",
+      file: file, line: line)
+    XCTAssertGreaterThan(profile.samples, 10, file: file, line: line)
+    XCTAssertLessThan(profile.edgeWidth, 2, "\(profile)", file: file, line: line)
+    // Only the module's bounded overlay tiles draw the stroke: the oversized-layer check
+    // above depends on how large PDFKit makes its annotation layer, which varies by simulator.
+    let withoutOverlays = try harness.snapshotHidingInkOverlays()
+    XCTAssertLessThan(try InkSharpness.measure(withoutOverlays, region: probe, stroke: .horizontal).peakCoverage, 0.1,
+                      "ink must not be drawn through PDFKit's own annotation layer", file: file, line: line)
+  }
+
   // MARK: - Book mode, rotated and cropped pages
 
   /// An "L" in visible (interchange) coordinates: a horizontal stroke ending left of a

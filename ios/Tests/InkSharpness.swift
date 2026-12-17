@@ -310,6 +310,21 @@ struct RGBAImage {
     return collect(view.pdfView)
   }
 
+  /// Snapshot with the module's ink overlays hidden, leaving whatever PDFKit draws itself.
+  func snapshotHidingInkOverlays() throws -> CGImage {
+    let overlays = inkOverlays
+    overlays.forEach { $0.isHidden = true }
+    defer { overlays.forEach { $0.isHidden = false } }
+    return try InkSharpness.snapshot(view)
+  }
+
+  /// Point in the module view's coordinates (where ink-mode touches land) of a visible page point.
+  func displayPoint(of visiblePoint: CGPoint, page index: Int = 0) throws -> CGPoint {
+    let page = try XCTUnwrap(document.page(at: index))
+    let native = visiblePoint.applying(AnnotationCoordinates(page: page).visibleToNative)
+    return view.convert(view.pdfView.convert(native, from: page), from: view.pdfView)
+  }
+
   /// Image-pixel rectangle of a visible page rectangle in the last rendered snapshot.
   func pixelRect(of visibleRect: CGRect, page index: Int = 0,
                  scale: CGFloat = UIScreen.main.scale) throws -> CGRect {
