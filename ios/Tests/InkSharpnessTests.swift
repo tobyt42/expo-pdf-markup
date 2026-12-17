@@ -100,6 +100,51 @@ final class InkSharpnessTests: XCTestCase {
     XCTAssertEqual(profile.peakCoverage, 0.5, accuracy: 0.1, "ink must be drawn once: \(profile)")
   }
 
+  @MainActor func testLoadedInkOnAPageScrolledToLaterIsDrawnOnlyOnce() throws {
+    // PDFKit may draw a page before it asks for the page's overlay.
+    let document = try InkRenderHarness.blankDocument()
+    for index in 1 ..< 4 {
+      try document.insert(XCTUnwrap(InkRenderHarness.blankDocument().page(at: 0)), at: index)
+    }
+    var model = AnnotationModel(id: "ink", type: "ink", page: 3, color: "#FF000080", createdAt: 123)
+    model.lineWidth = 8
+    model.paths = [[["x": 250, "y": Self.strokeY], ["x": 450, "y": Self.strokeY]]]
+    let harness = try InkRenderHarness(document: document)
+    defer { harness.tearDown() }
+    harness.view.loadAnnotations(from: AnnotationSerializer.serialize(AnnotationsData(annotations: [model])))
+
+    let image = try harness.render(zoom: 1, centeredOn: CGPoint(x: 350, y: Self.strokeY), page: 3)
+    let profile = try InkSharpness.measure(image, region: harness.pixelRect(of: Self.probe, page: 3),
+                                           stroke: .horizontal)
+    XCTAssertEqual(profile.peakCoverage, 0.5, accuracy: 0.1, "ink must be drawn once: \(profile)")
+  }
+
+  @MainActor func testInkStillShowsInAPDFViewWithoutTheInkOverlay() throws {
+    let harness = try InkRenderHarness(document: InkRenderHarness.blankDocument())
+    defer { harness.tearDown() }
+    // A plain PDFView above the module's view: it has no ink overlay, so only PDFKit can draw its ink.
+    let document = try InkRenderHarness.blankDocument()
+    let page = try XCTUnwrap(document.page(at: 0))
+    var model = AnnotationModel(id: "ink", type: "ink", page: 0, color: "#FF0000", createdAt: 123)
+    model.lineWidth = Self.lineWidth
+    model.paths = [[["x": 250, "y": Self.strokeY], ["x": 450, "y": Self.strokeY]]]
+    let annotation = try XCTUnwrap(AnnotationSerializer.toPDFAnnotation(model, pageBounds: page.bounds(for: .cropBox)))
+    XCTAssertTrue(annotation is InkPDFAnnotation)
+    page.addAnnotation(annotation)
+    let plain = PDFView(frame: harness.view.bounds)
+    plain.autoScales = true
+    plain.document = document
+    harness.view.addSubview(plain)
+    plain.layoutIfNeeded()
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 1.0))
+
+    let image = try InkSharpness.snapshot(plain)
+    let scale = UIScreen.main.scale
+    let probe = plain.convert(Self.probe, from: page).applying(CGAffineTransform(scaleX: scale, y: scale))
+    XCTAssertGreaterThan(try InkSharpness.measure(image, region: probe, stroke: .horizontal).peakCoverage, 0.9,
+                         "ink must show where no ink overlay draws it")
+  }
+
   @MainActor func testInkDrawnAtTheFittedScaleStaysSharpAt4xZoomAndKeepsItsPoints() throws {
     try assertLiveInkStaysSharpAt4xZoom(drawnAtZoom: 1)
   }

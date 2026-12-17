@@ -10,7 +10,9 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let onTextInputRequested = EventDispatcher()
 
   /// Draws ink in tiles above each page (see `InkPDFAnnotation`). Held here because
-  /// `PDFView.pageOverlayViewProvider` is weak.
+  /// `PDFView.pageOverlayViewProvider` is weak. Typed `AnyObject` because a stored property
+  /// can't be marked `@available(iOS 16.0, *)` while the deployment target is iOS 15; it only
+  /// ever holds an `InkOverlayProvider`.
   private var inkOverlayProvider: AnyObject?
   private var currentSource: String?
   /// The annotation set last loaded or sent in `onAnnotationsChanged`, used to skip reloading

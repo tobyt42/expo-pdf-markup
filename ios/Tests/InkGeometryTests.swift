@@ -115,16 +115,53 @@ final class InkGeometryTests: XCTestCase {
     let thumbnail = try XCTUnwrap(page.thumbnail(of: box.size, for: .cropBox).cgImage)
     try assertStroke(in: thumbnail, pageSize: box.size, "thumbnail")
 
-    let scale: CGFloat = 2
-    let context = try XCTUnwrap(CGContext(data: nil, width: Int(box.width * scale), height: Int(box.height * scale),
-                                          bitsPerComponent: 8, bytesPerRow: 0,
-                                          space: CGColorSpaceCreateDeviceRGB(),
-                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-    context.setFillColor(UIColor.white.cgColor)
-    context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
-    context.scaleBy(x: scale, y: scale)
-    page.draw(with: .cropBox, to: context)
-    try assertStroke(in: XCTUnwrap(context.makeImage()), pageSize: box.size, "page render")
+    try assertStroke(in: render(page), pageSize: box.size, "page render")
+  }
+
+  @MainActor func testPagesDrawnIntoAPDFIncludeTheInkInTheSamePlace() throws {
+    let harness = try loadedHarness()
+    defer { harness.tearDown() }
+    _ = try harness.render(zoom: 1, centeredOn: CGPoint(x: 350, y: Self.strokeY))
+    let page = try page(of: harness)
+    let box = page.bounds(for: .cropBox)
+
+    let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: box.size)).pdfData { context in
+      context.beginPage()
+      // UIKit's PDF context is y-down; PDFKit draws pages y-up.
+      context.cgContext.translateBy(x: 0, y: box.height)
+      context.cgContext.scaleBy(x: 1, y: -1)
+      page.draw(with: .cropBox, to: context.cgContext)
+    }
+    let printed = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+    try assertStroke(in: render(printed), pageSize: box.size, "page drawn into a PDF")
+  }
+
+  @MainActor func testSavedDocumentKeepsTheInkInTheSamePlace() throws {
+    let harness = try loadedHarness()
+    defer { harness.tearDown() }
+    _ = try harness.render(zoom: 1, centeredOn: CGPoint(x: 350, y: Self.strokeY))
+    let box = try page(of: harness).bounds(for: .cropBox)
+
+    let data = try XCTUnwrap(harness.document.dataRepresentation())
+    let reopened = try XCTUnwrap(PDFDocument(data: data)?.page(at: 0))
+    XCTAssertEqual(reopened.annotations.count, 1)
+    try assertStroke(in: render(reopened), pageSize: box.size, "saved and reopened document")
+  }
+
+  // MARK: - Tiles
+
+  func testAStrokeCountsForEveryTileItsWidthCanReach() {
+    let path = CGMutablePath()
+    path.move(to: CGPoint(x: 250, y: Self.strokeY))
+    path.addLine(to: CGPoint(x: 450, y: Self.strokeY))
+    let stroke = InkStroke(path: path, color: UIColor.red.cgColor, lineWidth: Self.lineWidth)
+
+    // The 2pt stroke paints 1pt either side of its path, and round caps 1pt past its ends.
+    XCTAssertTrue(stroke.mayPaint(in: CGRect(x: 300, y: Self.strokeY + 0.9, width: 50, height: 50)), "above")
+    XCTAssertTrue(stroke.mayPaint(in: CGRect(x: 300, y: Self.strokeY - 50.9, width: 50, height: 50)), "below")
+    XCTAssertTrue(stroke.mayPaint(in: CGRect(x: 450.9, y: Self.strokeY - 25, width: 50, height: 50)), "past the end")
+    XCTAssertFalse(stroke.mayPaint(in: CGRect(x: 300, y: Self.strokeY + 5, width: 50, height: 50)), "well above")
+    XCTAssertFalse(stroke.mayPaint(in: CGRect(x: 460, y: Self.strokeY - 25, width: 50, height: 50)), "well past")
   }
 
   // MARK: - Annotation set reloads
@@ -189,6 +226,21 @@ final class InkGeometryTests: XCTestCase {
     guard finish else { return }
     pan.suppliedState = .ended
     harness.view.handleMovePan(pan)
+  }
+
+  /// `page`'s crop box drawn by PDFKit on white into a top-left bitmap at 2 px per point.
+  private func render(_ page: PDFPage) throws -> CGImage {
+    let box = page.bounds(for: .cropBox)
+    let scale: CGFloat = 2
+    let context = try XCTUnwrap(CGContext(data: nil, width: Int(box.width * scale), height: Int(box.height * scale),
+                                          bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: CGColorSpaceCreateDeviceRGB(),
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    context.setFillColor(UIColor.white.cgColor)
+    context.fill(CGRect(x: 0, y: 0, width: context.width, height: context.height))
+    context.scaleBy(x: scale, y: scale)
+    page.draw(with: .cropBox, to: context)
+    return try XCTUnwrap(context.makeImage())
   }
 
   /// The 2pt stroke at x 250...450, y 400 (page points, y-up) in a top-left image of the page.
