@@ -39,14 +39,14 @@ final class InkPDFAnnotation: PDFAnnotation {
     String(describing: context).contains("CoreAnimation")
   }
 
-  /// The strokes in visible (interchange) page coordinates, for drawing outside PDFKit.
-  func visibleStrokes(on page: PDFPage) -> InkPageOverlayView.Stroke? {
+  /// The strokes in native page coordinates (unrotated, crop origin included), for drawing
+  /// outside PDFKit. PDFKit's paths are local to the annotation rectangle.
+  func pageStrokes() -> InkPageOverlayView.Stroke? {
     guard shouldDisplay, let paths, !paths.isEmpty else { return nil }
-    let toVisible = CGAffineTransform(translationX: bounds.minX, y: bounds.minY)
-      .concatenating(AnnotationCoordinates(page: page).nativeToVisible)
+    let toPage = CGAffineTransform(translationX: bounds.minX, y: bounds.minY)
     let path = CGMutablePath()
     for bezier in paths {
-      path.addPath(bezier.cgPath, transform: toVisible)
+      path.addPath(bezier.cgPath, transform: toPage)
     }
     return InkPageOverlayView.Stroke(path: path, color: color.cgColor, lineWidth: border?.lineWidth ?? 2)
   }
@@ -108,8 +108,8 @@ final class InkPageOverlayView: UIView {
   /// `addAnnotation` / `removeAnnotation`.
   func reload() {
     if let page {
-      painter.strokes = page.annotations.compactMap { ($0 as? InkPDFAnnotation)?.visibleStrokes(on: page) }
-      painter.visibleSize = AnnotationCoordinates(page: page).visibleBounds.size
+      painter.strokes = page.annotations.compactMap { ($0 as? InkPDFAnnotation)?.pageStrokes() }
+      painter.pageBox = page.bounds(for: .cropBox)
     } else {
       painter.strokes = []
     }
@@ -244,8 +244,10 @@ private struct InkTileKey: Hashable {
 /// layers displayed on the main thread.
 private final class InkTilePainter: NSObject, CALayerDelegate {
   var strokes: [InkPageOverlayView.Stroke] = []
-  /// Size of the page in visible (interchange) points.
-  var visibleSize: CGSize = .zero
+  /// The page's crop box in native page points. PDFKit sizes a page's overlay view to the
+  /// unrotated crop box, with y down, and turns the view itself for the page's rotation, so
+  /// the overlay's own coordinates are the crop box flipped and scaled, in every display mode.
+  var pageBox: CGRect = .zero
   /// Size of the overlay view the tiles sit in.
   var overlaySize: CGSize = .zero
 
@@ -254,11 +256,13 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
   }
 
   func draw(_ layer: CALayer, in context: CGContext) {
-    guard !strokes.isEmpty, visibleSize.width > 0, visibleSize.height > 0 else { return }
-    // Visible page coordinates are y-up from the page's lower-left corner; the view is y-down.
+    guard !strokes.isEmpty, pageBox.width > 0, pageBox.height > 0 else { return }
+    // Native page coordinates are y-up within the crop box; the overlay is y-down from the
+    // crop box's top-left corner.
     context.saveGState()
-    context.translateBy(x: -layer.frame.minX, y: overlaySize.height - layer.frame.minY)
-    context.scaleBy(x: overlaySize.width / visibleSize.width, y: -overlaySize.height / visibleSize.height)
+    context.translateBy(x: -layer.frame.minX, y: -layer.frame.minY)
+    context.scaleBy(x: overlaySize.width / pageBox.width, y: -overlaySize.height / pageBox.height)
+    context.translateBy(x: -pageBox.minX, y: -pageBox.maxY)
     context.setLineCap(.round)
     context.setLineJoin(.round)
     for stroke in strokes {
