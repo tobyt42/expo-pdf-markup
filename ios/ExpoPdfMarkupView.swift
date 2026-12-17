@@ -333,7 +333,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     }
   }
 
-  @objc private func handleEraserTap(_ gesture: UITapGestureRecognizer) {
+  @objc func handleEraserTap(_ gesture: UITapGestureRecognizer) {
     let location = gesture.location(in: pdfView)
     guard let page = pdfView.page(for: location, nearest: true) else { return }
 
