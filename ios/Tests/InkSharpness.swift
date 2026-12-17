@@ -134,7 +134,7 @@ enum LayerBudget {
   /// ink stays at fitted-zoom resolution. An iOS 26 simulator keeps redrawing it up to about
   /// 16384 px and can't show the failure, so tests assert that no layer drawing ink needs a
   /// backing store larger than this on a side. (An iOS 27 simulator keeps that bitmap at 1x
-  /// instead: see `lowResolutionInkLayers`.)
+  /// instead: see `InkLayers.lowResolution`.)
   static let maxBackingStoreSide: CGFloat = 4096
 
   struct Store: CustomStringConvertible {
@@ -196,6 +196,26 @@ enum LayerBudget {
       }
     }
     return drawing
+  }
+}
+
+/// The ink most tests draw: a horizontal 2pt red stroke from x 250 to 450 on a blank,
+/// unrotated, uncropped page, where visible (interchange) coordinates equal page coordinates.
+enum TestInk {
+  static let strokeY: CGFloat = 400
+  static let lineWidth: CGFloat = 2
+
+  /// An annotation set holding that stroke at `y`.
+  static func json(y: CGFloat = strokeY) -> String {
+    var model = AnnotationModel(id: "ink", type: "ink", page: 0, color: "#FF0000", createdAt: 123)
+    model.lineWidth = lineWidth
+    model.paths = [stride(from: 250, through: 450, by: 10).map { ["x": CGFloat($0), "y": y] }]
+    return AnnotationSerializer.serialize(AnnotationsData(annotations: [model]))!
+  }
+
+  /// Scanned window across a stroke at `y`: wide enough for its full cross-section plus background.
+  static func probe(y: CGFloat = strokeY) -> CGRect {
+    CGRect(x: 330, y: y - 6, width: 40, height: 12)
   }
 }
 
@@ -336,16 +356,18 @@ struct RGBAImage {
   }
 }
 
-extension LayerBudget {
+/// Finds the layers that draw the ink seen in a snapshot, and the resolution they draw it at.
+enum InkLayers {
   /// A layer that draws ink seen in a snapshot, with the backing store resolution it has and
   /// the one it needs to be as sharp as the screen.
-  struct InkLayer: CustomStringConvertible {
+  struct Layer: CustomStringConvertible {
     let layer: String
     let contentsScale: CGFloat
     let screenScale: CGFloat
 
     var description: String {
-      "\(layer) contentsScale \(String(format: "%.2f", contentsScale)), on screen \(String(format: "%.2f", screenScale))"
+      let has = String(format: "%.2f", contentsScale)
+      return "\(layer) contentsScale \(has), on screen \(String(format: "%.2f", screenScale))"
     }
   }
 
@@ -354,26 +376,26 @@ extension LayerBudget {
   /// at least a quarter of the ink out of the probe. On screen, Core Animation magnifies such a
   /// bitmap, so the ink looks blocky. The snapshot can't show that: `drawHierarchy` draws these
   /// layers' content again at the snapshot's scale.
-  @MainActor static func lowResolutionInkLayers(in harness: InkRenderHarness, probe: CGRect) throws -> [InkLayer] {
-    try inkLayers(in: harness, probe: probe).filter { $0.contentsScale < $0.screenScale * 0.95 }
+  @MainActor static func lowResolution(in harness: InkRenderHarness, probe: CGRect) throws -> [Layer] {
+    try drawing(in: harness, probe: probe).filter { $0.contentsScale < $0.screenScale * 0.95 }
   }
 
-  /// Every layer with content that draws ink in `probe` (see `lowResolutionInkLayers`).
-  @MainActor static func inkLayers(in harness: InkRenderHarness, probe: CGRect) throws -> [InkLayer] {
+  /// Every layer with content that draws ink in `probe` (see `lowResolution`).
+  @MainActor static func drawing(in harness: InkRenderHarness, probe: CGRect) throws -> [Layer] {
     let window = try XCTUnwrap(harness.view.window)
     let total = try redInk(in: InkSharpness.snapshot(harness.view), region: probe)
     XCTAssertGreaterThan(total, 10, "no ink in the probe")
     func layers(_ layer: CALayer) -> [CALayer] {
       [layer] + (layer.sublayers ?? []).flatMap(layers)
     }
-    var drawing: [InkLayer] = []
+    var drawing: [Layer] = []
     for layer in layers(harness.view.pdfView.layer) where layer.contents != nil && !layer.isHidden {
       layer.isHidden = true
       let remaining = try redInk(in: InkSharpness.snapshot(harness.view), region: probe)
       layer.isHidden = false
       guard remaining < total * 0.75 else { continue }
       let pointsOnScreen = layer.convert(CGRect(x: 0, y: 0, width: 100, height: 0), to: window.layer).width / 100
-      drawing.append(InkLayer(layer: "\(type(of: layer))", contentsScale: layer.contentsScale,
+      drawing.append(Layer(layer: "\(type(of: layer))", contentsScale: layer.contentsScale,
                               screenScale: pointsOnScreen * window.screen.scale))
     }
     return drawing
