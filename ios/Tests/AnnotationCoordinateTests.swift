@@ -397,7 +397,15 @@ final class AnnotationCoordinateTests: XCTestCase {
       XCTAssertEqual(stroke[1].x, 180, accuracy: 0.001)
       XCTAssertEqual(stroke[1].y, 120, accuracy: 0.001)
       try AnnotationTestFixture.assertRed(AnnotationTestFixture.thumbnail(page), x: 130, y: 120)
-      XCTAssertNotNil(view.hitTestAnnotation(at: CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2), on: page))
+      let middle = CGPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
+      XCTAssertNotNil(view.hitTestAnnotation(at: middle, on: page))
+      // The live view shows the committed stroke at the same place as the thumbnail, along its length.
+      RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+      let live = try InkSharpness.snapshot(view, scale: 1)
+      for native in [middle, CGPoint(x: start.x + (end.x - start.x) * 0.25, y: start.y + (end.y - start.y) * 0.25)] {
+        let point = view.convert(view.pdfView.convert(native, from: page), from: view.pdfView)
+        try AnnotationTestFixture.assertRed(live, x: Int(point.x), y: live.height - Int(point.y))
+      }
       window.isHidden = true
     }
   }
