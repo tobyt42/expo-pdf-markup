@@ -1,5 +1,13 @@
 # @tobyt/expo-pdf-markup
 
+## 2.1.1
+
+### Patch Changes
+
+- 1282db8: The published package is smaller: it no longer includes the iOS XCTest sources (`ios/Tests/`).
+- 9164a66: On iOS 16 and later, ink now stays sharp when you zoom in, whether it was loaded from an annotation set or drawn in ink mode. Before, it could stay at the resolution of the fitted zoom and look blocky while the page itself was sharp. Ink now draws above highlights, stamps and text on the page. The annotation format is unchanged. Ink already saved inside the PDF file still looks blocky when zoomed in (tobyt42/expo-pdf-markup#188).
+- 48a4a6f: On iOS, documents with stamps no longer crash the app now and then while PDFKit draws pages in the background (for example while it recognises text on a page you scroll to).
+
 ## 2.1.0
 
 ### Minor Changes
