@@ -77,6 +77,15 @@ struct InkStroke: Equatable {
     paintedBounds = path.boundingBoxOfPath.insetBy(dx: -reach, dy: -reach)
   }
 
+  func draw(in context: CGContext) {
+    context.setLineCap(.round)
+    context.setLineJoin(.round)
+    context.addPath(path)
+    context.setStrokeColor(color)
+    context.setLineWidth(lineWidth)
+    context.strokePath()
+  }
+
   /// Whether the stroke can paint anything inside `rect` (same coordinates as the path).
   func mayPaint(in rect: CGRect) -> Bool {
     paintedBounds.intersects(rect)
@@ -252,7 +261,7 @@ final class InkPageOverlayView: UIView {
     }
 
     let editable = page.annotations.compactMap { annotation -> (PDFAnnotation, AnnotationModel)? in
-      guard !(annotation is InkPDFAnnotation), readOnlyLayer.isVisibleEditable(annotation),
+      guard !(annotation is InkPDFAnnotation), readOnlyLayer.shouldRenderAppearance(annotation),
             let model = AnnotationSerializer.toModel(from: annotation, page: pageIndex) else { return nil }
       return (annotation, model)
     }
@@ -486,13 +495,8 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
     context.translateBy(x: -layer.frame.minX, y: -layer.frame.minY)
     context.concatenate(toOverlay)
     annotationContent?.draw(in: context, tileInPage: tileInPage)
-    context.setLineCap(.round)
-    context.setLineJoin(.round)
     for stroke in strokes where stroke.mayPaint(in: tileInPage) {
-      context.addPath(stroke.path)
-      context.setStrokeColor(stroke.color)
-      context.setLineWidth(stroke.lineWidth)
-      context.strokePath()
+      stroke.draw(in: context)
     }
     context.restoreGState()
   }

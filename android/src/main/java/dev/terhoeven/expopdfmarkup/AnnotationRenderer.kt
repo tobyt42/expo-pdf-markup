@@ -95,6 +95,8 @@ object AnnotationRenderer {
         }
     }
 
+    private fun fadedAlpha(alpha: Int, opacity: Float): Int = (alpha * opacity).toInt()
+
     private fun drawInk(
         canvas: Canvas,
         annotation: AnnotationModel,
@@ -106,7 +108,7 @@ object AnnotationRenderer {
         val paths = annotation.paths ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
-            alpha = (alpha * opacity).toInt()
+            alpha = fadedAlpha(alpha, opacity)
             strokeWidth = (annotation.lineWidth ?: 2f) * renderScale
             style = Paint.Style.STROKE
             isAntiAlias = true
@@ -138,7 +140,7 @@ object AnnotationRenderer {
         val color = AnnotationSerializer.colorFromHex(annotation.color)
         val paint = Paint().apply {
             this.color = color
-            this.alpha = ((alpha * 255).toInt() * opacity).toInt()
+            this.alpha = fadedAlpha((alpha * 255).toInt(), opacity)
             style = Paint.Style.FILL
             isAntiAlias = true
         }
@@ -160,7 +162,7 @@ object AnnotationRenderer {
         val bounds = annotation.bounds ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
-            alpha = (alpha * opacity).toInt()
+            alpha = fadedAlpha(alpha, opacity)
             strokeWidth = 1f * renderScale
             style = Paint.Style.STROKE
             isAntiAlias = true
@@ -184,7 +186,7 @@ object AnnotationRenderer {
         val text = annotation.contents ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
-            alpha = (alpha * opacity).toInt()
+            alpha = fadedAlpha(alpha, opacity)
             textSize = (annotation.fontSize ?: 16f) * renderScale
             typeface = resolveTypeface(context, annotation.fontFamily)
             isAntiAlias = true
@@ -212,7 +214,7 @@ object AnnotationRenderer {
 
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
-            alpha = (alpha * opacity).toInt()
+            alpha = fadedAlpha(alpha, opacity)
             textSize = rect.height() * 0.7f
             textAlign = Paint.Align.CENTER
             isAntiAlias = true

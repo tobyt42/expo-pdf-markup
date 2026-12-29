@@ -30,7 +30,7 @@ final class ReadOnlyAnnotationLayer {
   /// PDFKit may create a second page overlay before retiring the first during a
   /// display-mode change. Both overlays need the original appearance, and the last
   /// overlay restoring it is responsible for making the native object visible again.
-  func isVisibleEditable(_ annotation: PDFAnnotation) -> Bool {
+  func shouldRenderAppearance(_ annotation: PDFAnnotation) -> Bool {
     annotation.shouldDisplay || hiddenAnnotationCounts[ObjectIdentifier(annotation)] != nil
   }
 
@@ -118,12 +118,7 @@ final class AnnotationOverlayContent {
       context.setAlpha(isReadOnly ? opacity : 1)
       context.beginTransparencyLayer(auxiliaryInfo: nil)
       if let stroke {
-        context.setLineCap(.round)
-        context.setLineJoin(.round)
-        context.addPath(stroke.path)
-        context.setStrokeColor(stroke.color)
-        context.setLineWidth(stroke.lineWidth)
-        context.strokePath()
+        stroke.draw(in: context)
       } else {
         annotation.draw(with: .cropBox, in: context)
       }

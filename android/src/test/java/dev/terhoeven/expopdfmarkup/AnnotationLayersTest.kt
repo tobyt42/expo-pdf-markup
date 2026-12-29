@@ -154,6 +154,20 @@ class AnnotationLayersTest {
         assertTrue(emitted.isEmpty())
     }
 
+    @Test
+    fun malformedReadOnlyHexColorsClearTheLayerWithoutChangingEditableAnnotations() {
+        layers.loadEditable(json(editable))
+        for (invalidColor in listOf("#GG0000", "#000000GG")) {
+            layers.loadReadOnly(json(readOnly))
+            assertEquals(listOf(readOnly), layers.readOnly)
+
+            layers.loadReadOnly(json(readOnly, readOnly.copy(color = invalidColor)))
+            assertTrue(layers.readOnly.isEmpty())
+            assertEquals(listOf(editable), layers.editable)
+            assertTrue(emitted.isEmpty())
+        }
+    }
+
     private fun json(vararg annotations: AnnotationModel): String =
         AnnotationSerializer.serialize(AnnotationsData(annotations = annotations.toList()))
 

@@ -41,7 +41,14 @@ internal class AnnotationLayers(onChanged: (String) -> Unit, private val onRedra
     }
 
     fun loadReadOnly(json: String?) {
-        readOnly = json?.let { AnnotationSerializer.deserialize(it)?.annotations }.orEmpty()
+        val parsed = json?.let { AnnotationSerializer.deserialize(it)?.annotations }.orEmpty()
+        readOnly = try {
+            // Validate using the same conversion as the renderer before publishing the layer.
+            parsed.forEach { AnnotationSerializer.colorFromHex(it.color) }
+            parsed
+        } catch (_: NumberFormatException) {
+            emptyList()
+        }
         onRedraw()
     }
 

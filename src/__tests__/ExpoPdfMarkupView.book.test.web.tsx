@@ -1085,7 +1085,25 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
       }
     });
 
-    it.each([undefined, '', '{invalid', '{"annotations":[null]}'])(
+    it.each([
+      undefined,
+      '',
+      '{invalid',
+      '{"annotations":[null]}',
+      JSON.stringify({
+        annotations: [
+          {
+            ...editable,
+            type: 'text',
+            contents: 'Note',
+            fontFamily: { toString: false },
+          },
+        ],
+      }),
+      JSON.stringify({
+        annotations: [{ ...editable, bounds: { ...editable.bounds, x: { toString: false } } }],
+      }),
+    ])(
       'clears read-only marks for input %s while retaining the editable set',
       async (readOnlyAnnotations) => {
         const props = { annotations: setJson(editable), onAnnotationsChanged: jest.fn() };

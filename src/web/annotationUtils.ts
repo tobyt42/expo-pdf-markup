@@ -374,6 +374,49 @@ export function drawAnnotationsOnCanvas(
 // Serialization
 // ---------------------------------------------------------------------------
 
+/** Validate values consumed by canvas and font rendering. The public parser already
+ * normalizes malformed ink points; keep that tolerance for array-form paths. */
+function hasReadableAppearance(annotation: Annotation): boolean {
+  if (!annotation || typeof annotation !== 'object' || typeof annotation.color !== 'string') {
+    return false;
+  }
+
+  const optionalNumber = (value: unknown) =>
+    value == null || (typeof value === 'number' && Number.isFinite(value));
+  const optionalString = (value: unknown) => value == null || typeof value === 'string';
+  if (annotation.type === 'ink') {
+    return (
+      (annotation.paths == null || Array.isArray(annotation.paths)) &&
+      optionalNumber(annotation.lineWidth)
+    );
+  }
+
+  const bounds = annotation.bounds;
+  if (
+    bounds != null &&
+    ![bounds.x, bounds.y, bounds.width, bounds.height].every(
+      (value) => typeof value === 'number' && Number.isFinite(value)
+    )
+  ) {
+    return false;
+  }
+  switch (annotation.type) {
+    case 'highlight':
+      return optionalNumber(annotation.alpha);
+    case 'text':
+    case 'freeText':
+      return (
+        optionalNumber(annotation.fontSize) &&
+        optionalString(annotation.fontFamily) &&
+        optionalString(annotation.contents)
+      );
+    case 'stamp':
+      return optionalString(annotation.text);
+    default:
+      return true;
+  }
+}
+
 /** Forgiving variant of the public parser: malformed input becomes an empty set. */
 export function parseAnnotationsOrEmpty(
   json?: string,
@@ -389,13 +432,7 @@ export function parseAnnotationsOrEmpty(
   if (preserveDuplicateIds) {
     // A read-only set can be supplied independently of the editable one. An unreadable
     // annotation set must not throw during rendering or partially replace the previous layer.
-    const unreadable = data.annotations.some(
-      (annotation) =>
-        !annotation ||
-        typeof annotation !== 'object' ||
-        (annotation.type === 'ink' && annotation.paths != null && !Array.isArray(annotation.paths))
-    );
-    return unreadable ? { version: 1, annotations: [] } : data;
+    return data.annotations.every(hasReadableAppearance) ? data : { version: 1, annotations: [] };
   }
   // Deduplicate by id — last wins
   const seen = new Map<string, Annotation>();
