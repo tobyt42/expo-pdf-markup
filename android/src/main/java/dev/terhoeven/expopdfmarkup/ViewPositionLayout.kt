@@ -11,6 +11,11 @@ internal data class PagePositionLayout(
         x + point.x * renderScale,
         y + (pdfHeight - point.y) * renderScale
     )
+
+    fun pdfPoint(contentX: Float, contentY: Float): AnnotationPoint = AnnotationPoint(
+        (contentX - x) / renderScale,
+        pdfHeight - (contentY - y) / renderScale
+    )
 }
 
 /** PDF coordinates are relative to the visible page, with y increasing upwards. */
@@ -58,10 +63,7 @@ internal class ViewPositionLayout(
         val layout = pages.getOrNull(page) ?: return null
         return ViewPosition(
             page,
-            AnnotationPoint(
-                (contentX - layout.x) / layout.renderScale,
-                layout.pdfHeight - (contentY - layout.y) / layout.renderScale
-            ),
+            layout.pdfPoint(contentX, contentY),
             current.zoom
         )
     }
@@ -78,7 +80,10 @@ internal class ViewPositionLayout(
     }
 
     private fun constrain(transform: ViewportTransform): ViewportTransform = transform.copy(
-        panX = transform.panX.coerceIn(0f, maxOf(0f, contentWidth * transform.zoom - width)),
-        panY = transform.panY.coerceIn(0f, maxOf(0f, contentHeight * transform.zoom - height))
+        panX = clampPan(transform.panX, contentWidth, transform.zoom, width),
+        panY = clampPan(transform.panY, contentHeight, transform.zoom, height)
     )
 }
+
+internal fun clampPan(pan: Float, contentSize: Float, zoom: Float, viewportSize: Float): Float =
+    pan.coerceIn(0f, maxOf(0f, contentSize * zoom - viewportSize))
