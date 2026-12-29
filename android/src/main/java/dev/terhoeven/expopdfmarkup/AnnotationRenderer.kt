@@ -18,19 +18,22 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        context: Context
+        context: Context,
+        opacity: Float = 1f
     ) {
+        if (opacity == 0f) return
         for (annotation in annotations) {
             if (annotation.page != pageIndex) continue
             when (annotation.type) {
-                "ink" -> drawInk(canvas, annotation, pageYOffset, renderScale, pageHeight)
+                "ink" -> drawInk(canvas, annotation, pageYOffset, renderScale, pageHeight, opacity)
 
                 "highlight" -> drawHighlight(
                     canvas,
                     annotation,
                     pageYOffset,
                     renderScale,
-                    pageHeight
+                    pageHeight,
+                    opacity
                 )
 
                 "underline" -> drawUnderline(
@@ -38,7 +41,8 @@ object AnnotationRenderer {
                     annotation,
                     pageYOffset,
                     renderScale,
-                    pageHeight
+                    pageHeight,
+                    opacity
                 )
 
                 "freeText", "text" -> drawFreeText(
@@ -47,7 +51,8 @@ object AnnotationRenderer {
                     pageYOffset,
                     renderScale,
                     pageHeight,
-                    context
+                    context,
+                    opacity
                 )
 
                 "stamp" -> drawStamp(
@@ -55,7 +60,8 @@ object AnnotationRenderer {
                     annotation,
                     pageYOffset,
                     renderScale,
-                    pageHeight
+                    pageHeight,
+                    opacity
                 )
             }
         }
@@ -94,11 +100,13 @@ object AnnotationRenderer {
         annotation: AnnotationModel,
         pageYOffset: Float,
         renderScale: Float,
-        pageHeight: Int
+        pageHeight: Int,
+        opacity: Float
     ) {
         val paths = annotation.paths ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
+            alpha = (alpha * opacity).toInt()
             strokeWidth = (annotation.lineWidth ?: 2f) * renderScale
             style = Paint.Style.STROKE
             isAntiAlias = true
@@ -122,14 +130,15 @@ object AnnotationRenderer {
         annotation: AnnotationModel,
         pageYOffset: Float,
         renderScale: Float,
-        pageHeight: Int
+        pageHeight: Int,
+        opacity: Float
     ) {
         val bounds = annotation.bounds ?: return
         val alpha = annotation.alpha ?: 0.5f
         val color = AnnotationSerializer.colorFromHex(annotation.color)
         val paint = Paint().apply {
             this.color = color
-            this.alpha = (alpha * 255).toInt()
+            this.alpha = ((alpha * 255).toInt() * opacity).toInt()
             style = Paint.Style.FILL
             isAntiAlias = true
         }
@@ -145,11 +154,13 @@ object AnnotationRenderer {
         annotation: AnnotationModel,
         pageYOffset: Float,
         renderScale: Float,
-        pageHeight: Int
+        pageHeight: Int,
+        opacity: Float
     ) {
         val bounds = annotation.bounds ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
+            alpha = (alpha * opacity).toInt()
             strokeWidth = 1f * renderScale
             style = Paint.Style.STROKE
             isAntiAlias = true
@@ -166,12 +177,14 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        context: Context
+        context: Context,
+        opacity: Float
     ) {
         val bounds = annotation.bounds ?: return
         val text = annotation.contents ?: return
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
+            alpha = (alpha * opacity).toInt()
             textSize = (annotation.fontSize ?: 16f) * renderScale
             typeface = resolveTypeface(context, annotation.fontFamily)
             isAntiAlias = true
@@ -186,7 +199,8 @@ object AnnotationRenderer {
         annotation: AnnotationModel,
         pageYOffset: Float,
         renderScale: Float,
-        pageHeight: Int
+        pageHeight: Int,
+        opacity: Float
     ) {
         val bounds = annotation.bounds ?: return
         val text = annotation.text ?: return
@@ -198,6 +212,7 @@ object AnnotationRenderer {
 
         val paint = Paint().apply {
             color = AnnotationSerializer.colorFromHex(annotation.color)
+            alpha = (alpha * opacity).toInt()
             textSize = rect.height() * 0.7f
             textAlign = Paint.Align.CENTER
             isAntiAlias = true
