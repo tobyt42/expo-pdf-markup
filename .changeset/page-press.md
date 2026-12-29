@@ -1,5 +1,7 @@
 ---
-"@tobyt/expo-pdf-markup": minor
+'@tobyt/expo-pdf-markup': minor
 ---
 
-Report single taps in view-only mode through `onPagePress`, with the page index and visible-page PDF coordinates. Set `edgeTapsTurnPages={false}` to allow taps near the edges in book mode while keeping swipe and hardware-key navigation. Both props work on iOS, Android and web. Host apps need a native rebuild on iOS and Android.
+Respond to taps on a PDF page with the new `onPagePress` callback, for example to show or hide your toolbar. It fires for single taps when `annotationMode` is `"none"`, and gives you the zero-based page index and the tapped point in visible-page PDF coordinates.
+
+In book mode, taps near the left and right edges still turn pages by default. Set the new `edgeTapsTurnPages` prop to `false` to receive those taps through `onPagePress` instead; swipes and hardware keys still turn pages.

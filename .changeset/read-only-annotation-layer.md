@@ -2,4 +2,6 @@
 '@tobyt/expo-pdf-markup': minor
 ---
 
-Add an optional read-only annotation layer beneath the editable annotations on iOS, Android and web, with independently adjustable opacity. Editing and annotation change events operate exclusively on the editable set. Consuming apps need a native rebuild to use the new props on iOS and Android.
+Show a second set of annotations that can't be edited, for example another reader's notes, beneath the user's own. Pass it to the new `readOnlyAnnotations` prop in the same format as `annotations`, and use `readOnlyAnnotationsOpacity` (0 to 1, default 1) to fade it.
+
+The editing tools and `onAnnotationsChanged` only ever affect the editable `annotations` set. You can change both new props while a document is open.
