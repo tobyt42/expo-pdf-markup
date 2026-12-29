@@ -39,7 +39,7 @@ Follow the prompts to describe the change and select the semver bump type. Commi
 
 **Cutting a Release:** the normal route is the `release` skill (`.agents/skills/release/SKILL.md`), which runs these steps in full, builds the Release PR body and stops for the maintainer's go-ahead before merging and tagging. By hand:
 1. On a branch off `main`, review the Pending changesets with the `changeset-review` skill and commit any edits as `docs: review changesets`
-2. `npm run changeset:version` (consumes the Pending changesets, bumps `package.json`, updates `CHANGELOG.md`), commit as `chore: release vX.Y.Z`, and open the Release PR with the review commit (if any) and this one
+2. `npm run changeset:version` (consumes the Pending changesets, bumps `package.json`, updates `CHANGELOG.md` and the version in both lockfiles), commit as `chore: release vX.Y.Z`, and open the Release PR with the review commit (if any) and this one
 3. The maintainer merges the Release PR; merging is the approval
 4. Tag the merge commit on `main` and push the tag (only the maintainer can create Release tags):
    ```

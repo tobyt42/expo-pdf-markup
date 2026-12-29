@@ -34,7 +34,7 @@
     "settings:apply": "node scripts/repo-settings/settings.cli.ts apply",
     "changeset": "changeset",
     "changeset:add": "changeset add",
-    "changeset:version": "changeset version"
+    "changeset:version": "changeset version && npm install --package-lock-only --ignore-scripts --no-audit --no-fund && npm install --package-lock-only --ignore-scripts --no-audit --no-fund --prefix example"
   },
   "keywords": [
     "react-native",
