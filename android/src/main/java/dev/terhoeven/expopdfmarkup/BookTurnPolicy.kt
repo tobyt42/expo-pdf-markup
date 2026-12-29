@@ -35,9 +35,14 @@ object BookTurnPolicy {
         scale: Float,
         x: Float,
         viewWidth: Float,
-        density: Float
+        density: Float,
+        edgeTapsTurnPages: Boolean = true
     ): Direction? {
-        if (!touchCanTurn(annotationMode, scale) || viewWidth <= 0f) return null
+        if (!edgeTapsTurnPages || !touchCanTurn(annotationMode, scale) ||
+            viewWidth <= 0f
+        ) {
+            return null
+        }
         val zone = edgeZoneWidth(viewWidth, density)
         return when {
             x < zone -> Direction.PREVIOUS
@@ -57,8 +62,10 @@ object BookTurnPolicy {
         scale: Float,
         x: Float,
         viewWidth: Float,
-        density: Float
-    ): Boolean = edgeTapTurnFor(annotationMode, scale, x, viewWidth, density) == null
+        density: Float,
+        edgeTapsTurnPages: Boolean = true
+    ): Boolean =
+        edgeTapTurnFor(annotationMode, scale, x, viewWidth, density, edgeTapsTurnPages) == null
 
     /**
      * Swipes and edge taps turn the page only with no markup tool active,
