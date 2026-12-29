@@ -1,4 +1,10 @@
-import type { ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
+import { createRef } from 'react';
+
+import type {
+  ExpoPdfMarkupViewProps,
+  ExpoPdfMarkupViewRef,
+  ViewPosition,
+} from '../ExpoPdfMarkup.types';
 
 /**
  * Type-level tests — these validate at compile time. If the file compiles, the tests pass.
@@ -65,4 +71,11 @@ it('accepts object and array as the ink point format only', () => {
   accept({ source: 'test.pdf', inkPointFormat: 'tuple' });
 
   expect(true).toBe(true);
+});
+
+it('accepts a view ref and a serialisable position', () => {
+  const ref = createRef<ExpoPdfMarkupViewRef>();
+  accept({ source: 'test.pdf', ref });
+  const position: ViewPosition = { page: 1, point: { x: -10, y: 120 }, zoom: 2 };
+  expect(JSON.parse(JSON.stringify(position))).toEqual(position);
 });
