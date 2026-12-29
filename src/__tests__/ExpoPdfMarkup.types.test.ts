@@ -66,3 +66,19 @@ it('accepts object and array as the ink point format only', () => {
 
   expect(true).toBe(true);
 });
+
+// The handler receives visible-page coordinates and a zero-based page index.
+it('accepts the page press callback and edge tap toggle', () => {
+  accept({
+    source: 'test.pdf',
+    edgeTapsTurnPages: false,
+    onPagePress: ({ nativeEvent: { page, point } }) => {
+      expect(typeof page).toBe('number');
+      expect(typeof point.x).toBe('number');
+      expect(typeof point.y).toBe('number');
+    },
+  });
+  // @ts-expect-error: the toggle is boolean
+  accept({ source: 'test.pdf', edgeTapsTurnPages: 'false' });
+  expect(true).toBe(true);
+});
