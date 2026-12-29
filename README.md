@@ -125,12 +125,119 @@ export default function App() {
 }
 ```
 
+### Navigate to an exact point and save a position
+
+On iOS, Android and web, attach an `ExpoPdfMarkupViewRef` to navigate within a page in
+continuous or book mode. Pages are zero-based and points use the same visible-page PDF
+coordinates as annotations (origin at the bottom-left, y increasing upwards, after crop and
+rotation). `topInset` is measured in view points from the top of the view.
+
+```tsx
+import { ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
+import type { ExpoPdfMarkupViewRef, ViewPosition } from '@tobyt/expo-pdf-markup';
+import { useRef } from 'react';
+import { Button, View } from 'react-native';
+
+function Reader({ pdfPath }: { pdfPath: string }) {
+  const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
+  const previous = useRef<ViewPosition | null>(null);
+
+  async function jump() {
+    previous.current = (await pdfRef.current?.getPosition()) ?? null;
+    await pdfRef.current?.showPoint({ page: 2, point: { x: 100, y: 400 }, topInset: 24 });
+  }
+
+  async function goBack() {
+    if (previous.current) {
+      // The position can also be stored and restored in a later session.
+      const stored = JSON.stringify(previous.current);
+      await pdfRef.current?.restorePosition(JSON.parse(stored));
+    }
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ExpoPdfMarkupView ref={pdfRef} source={pdfPath} style={{ flex: 1 }} />
+      <Button title="Jump to point" onPress={jump} />
+      <Button title="Back" onPress={goBack} />
+    </View>
+  );
+}
+```
+
+`showPoint` keeps the current zoom and brings the point into view, constrained by the document
+edges. It scrolls sideways only when needed. `getPosition` returns the page, the point at the
+view's top-left (which may lie in a margin), and the relative zoom. A zoom of `1` means the
+initial fitted size for the current display mode. `restorePosition` returns to that position and
+zoom as closely as possible after a resize, rotation or display mode change.
+
+Both moving methods accept `animated: true` (`restorePosition` takes this in its optional second
+argument). Animation defaults to off and respects reduced motion. The methods resolve `true`
+when the move finishes or `false` when the document or page is unavailable or the move is
+interrupted. `getPosition` resolves `null` when no document is loaded.
+
+`onPageChanged` continues firing as the visible page changes. Avoid copying its page back into
+the `page` prop when using precise navigation. Changing `page` on Android and web scrolls to the
+page's top, which can undo the precise landing.
+
 ### Custom text input UI
 
 If you provide `onTextInputRequested`, the built-in native prompt is skipped and your callback is
 used instead. The callback receives a request object with `mode`, `page`, `point`, and
 `currentText` for edit flows, so you can prefill your own UI when the user taps an existing text
 annotation while the text tool is active.
+
+### Read-only annotation layer
+
+Pass a second serialised annotation set to `readOnlyAnnotations` to show marks beneath the
+editable set, for example when displaying another reader's annotations. Both sets use the same
+`AnnotationsData` format and page coordinates. `readOnlyAnnotationsOpacity` defaults to `1` and
+multiplies each mark's transparency, including highlights and emoji stamps.
+
+```tsx
+<ExpoPdfMarkupView
+  source={pdfPath}
+  annotations={annotations}
+  readOnlyAnnotations={otherAnnotations}
+  readOnlyAnnotationsOpacity={0.4}
+  onAnnotationsChanged={({ nativeEvent }) => setAnnotations(nativeEvent.annotations)}
+/>
+```
+
+All editing tools operate exclusively on `annotations`, and `onAnnotationsChanged` returns
+only that set. IDs may be shared between layers. Duplicate IDs within the read-only set are
+drawn independently. Both props can change while the document is open, including swapping the
+two sets in one render. Pass `undefined` or an empty string to clear the read-only layer;
+unreadable JSON also clears it. These props work on iOS, Android and web in both display modes.
+
+The example app includes a sample read-only layer, a layer swap button and an opacity toggle.
+
+### Page taps and book navigation
+
+Use `onPagePress` to receive a single tap on a PDF page on iOS, Android or web,
+in continuous or book mode. The event is delivered in view-only mode (`annotationMode="none"`).
+It contains the zero-based page index and a point in [visible-page coordinates](docs/annotation-coordinates.md),
+with the origin at the bottom-left and units in PDF points.
+
+```tsx
+<ExpoPdfMarkupView
+  source={pdfPath}
+  displayMode="book"
+  edgeTapsTurnPages={false}
+  onPagePress={({ nativeEvent: { page, point } }) => {
+    console.log(page, point.x, point.y);
+  }}
+/>
+```
+
+Page-turn taps, double-taps, drags, swipes, pinches, long presses, taps outside a page,
+active annotation tools and taps that follow supported PDF links do not emit `onPagePress`.
+Single-tap delivery may wait for the platform's double-tap interval.
+
+`edgeTapsTurnPages` defaults to `true` and applies only in book mode. Set it to `false`
+to allow ordinary page taps at the edges and double-tap zoom there where supported.
+Swipes and hardware keys still turn pages. You can toggle the prop while a document is open
+without moving the view. Host apps on iOS and Android need a native rebuild to use these props.
 
 ## Development
 

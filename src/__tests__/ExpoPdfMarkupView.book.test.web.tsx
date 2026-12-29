@@ -1,9 +1,13 @@
 import * as pdfjs from 'pdfjs-dist';
-import { act, type ReactNode } from 'react';
+import { act, createRef, type ReactNode } from 'react';
 
 import arrayFormSet from '../../fixtures/annotations-v1-array.json';
 import objectFormSet from '../../fixtures/annotations-v1.json';
-import type { ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
+import type {
+  Annotation,
+  ExpoPdfMarkupViewProps,
+  ExpoPdfMarkupViewRef,
+} from '../ExpoPdfMarkup.types';
 import ExpoPdfMarkupView from '../ExpoPdfMarkupView.web';
 
 // The repo has no @types/react-dom, so type the small part of react-dom/client used here.
@@ -72,9 +76,9 @@ function scrollContinuousTo(page: number) {
   });
 }
 
-function setPageCount(numPages: number) {
+function setPageCount(numPages: number, width = 612, height = 792) {
   const page = {
-    getViewport: jest.fn().mockReturnValue({ width: 612, height: 792 }),
+    getViewport: jest.fn().mockReturnValue({ width, height }),
     render: jest.fn().mockReturnValue({ promise: Promise.resolve(), cancel: jest.fn() }),
     cleanup: jest.fn(),
   };
@@ -84,6 +88,7 @@ function setPageCount(numPages: number) {
     loadingTask: { destroy: jest.fn() },
   };
   (pdfjs.getDocument as jest.Mock).mockReturnValue({ promise: Promise.resolve(doc) });
+  return doc;
 }
 
 // ---------------------------------------------------------------------------
@@ -110,9 +115,29 @@ function view(): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
 
-function pointer(type: string, x: number, y: number, target: Element = view()) {
+/** jsdom does not lay out pages. Supply the measured rectangle a browser would give the view. */
+function mockPageBounds(
+  pageIndex: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number
+) {
+  const page = view().querySelector(`[data-pdf-page="${pageIndex}"]`) as HTMLElement;
+  jest.spyOn(page, 'getBoundingClientRect').mockReturnValue({
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  } as DOMRect);
+  return page;
+}
+
+function pointer(type: string, x: number, y: number, target: Element = view(), pointerId = 1) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
-  Object.assign(event, { pointerId: 1, pointerType: 'touch', isPrimary: true });
+  Object.assign(event, { pointerId, pointerType: 'touch', isPrimary: pointerId === 1 });
   // jsdom stamps events with the real clock; follow the fake one so a drag's speed is controlled.
   Object.defineProperty(event, 'timeStamp', { value: Date.now() });
   act(() => {
@@ -206,6 +231,60 @@ function press(key: string, target: Element = document.body, init: KeyboardEvent
   return event;
 }
 
+/** jsdom does not lay out the document. Supply client rectangles and scroll extents using
+ * the rendered page sizes, slot placement and zoom, as the browser would. */
+function installPositionGeometry() {
+  const el = view();
+  let viewWidth = VIEW_WIDTH;
+  let viewHeight = VIEW_HEIGHT;
+  const zoom = () => Number((el.firstElementChild as HTMLElement).style.zoom || 1);
+  const pages = () => Array.from(el.querySelectorAll<HTMLElement>('[data-pdf-page]'));
+  const book = () => el.dataset.displayMode === 'book';
+  const pageHeight = (page: HTMLElement) => parseFloat(page.style.height);
+  const rectangle = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+  Object.defineProperties(el, {
+    clientWidth: { get: () => viewWidth },
+    clientHeight: { get: () => viewHeight },
+    scrollWidth: { get: () => viewWidth * zoom() },
+    scrollHeight: {
+      get: () =>
+        (book() ? viewHeight : pages().reduce((sum, p) => sum + pageHeight(p) + 8, -8)) * zoom(),
+    },
+  });
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this === el) return rectangle(0, 0, viewWidth, viewHeight);
+    if (!this.hasAttribute('data-pdf-page')) return original.call(this);
+    const width = parseFloat(this.style.width);
+    const height = pageHeight(this);
+    const pageIndex = Number(this.dataset.pdfPage);
+    const slot = this.closest<HTMLElement>('[data-book-slot]');
+    const strip = slot?.parentElement;
+    const slotIndex = strip && slot ? Array.from(strip.children).indexOf(slot) : 0;
+    const translate = parseFloat(strip?.style.transform.match(/translateX\(([-.\d]+)/)?.[1] ?? '0');
+    const x = book() ? slotIndex * viewWidth + translate + (viewWidth - width) / 2 : 0;
+    const y = book()
+      ? (viewHeight - height) / 2
+      : pages()
+          .filter((p) => Number(p.dataset.pdfPage) < pageIndex)
+          .reduce((sum, p) => sum + pageHeight(p) + 8, 0);
+    return rectangle(
+      x * zoom() - el.scrollLeft,
+      y * zoom() - el.scrollTop,
+      width * zoom(),
+      height * zoom()
+    );
+  });
+  return (width: number, height: number, reportSize = true) => {
+    viewWidth = width;
+    viewHeight = height;
+    if (reportSize) resize(width, height);
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -240,7 +319,357 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it('returns no position and declines moves without a document', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ source: '', ref });
+
+    expect(await ref.current!.getPosition()).toBeNull();
+    expect(await ref.current!.showPoint({ page: 0, point: { x: 0, y: 0 } })).toBe(false);
+    expect(await ref.current!.restorePosition({ page: 0, point: { x: 0, y: 0 }, zoom: 1 })).toBe(
+      false
+    );
+  });
+
+  it('can jump to a precise position from the document load callback', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    let move!: Promise<boolean>;
+    await render({
+      ref,
+      displayMode: 'book',
+      page: 0,
+      onLoadComplete: () => {
+        installPositionGeometry();
+        move = ref.current!.showPoint({ page: 2, point: { x: 200, y: 400 } });
+      },
+    });
+    expect(await move).toBe(true);
+    expect(shownPage()).toBe(2);
+  });
+
+  it('shows a continuous-mode point at the requested inset, including on the current page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 200, y: 400 }, topInset: 50 });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1158);
+    expect(view().scrollLeft).toBe(0);
+    expect(await ref.current!.getPosition()).toEqual({ page: 1, point: { x: 0, y: 450 }, zoom: 1 });
+
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 200, y: 200 } });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1408);
+  });
+
+  it('clamps a continuous move to the document end and rejects a missing page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    const onPageChanged = jest.fn();
+    await render({ ref, onPageChanged });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 2, point: { x: 200, y: 0 } });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1816);
+    expect(await ref.current!.getPosition()).toEqual({ page: 2, point: { x: 0, y: 600 }, zoom: 1 });
+    expect(reportedPages(onPageChanged)).toContain(2);
+    expect(await ref.current!.showPoint({ page: 3, point: { x: 0, y: 0 } })).toBe(false);
+    expect(await ref.current!.restorePosition({ page: -1, point: { x: 0, y: 0 }, zoom: 2 })).toBe(
+      false
+    );
+  });
+
+  it('uses the PDF viewport dimensions after page rotation and crop, including fit margins in book mode', async () => {
+    // PDF.js reports the 300 x 100 crop box rotated by 90 degrees as 100 x 300.
+    const page = {
+      view: [50, 80, 350, 180],
+      rotate: 90,
+      getViewport: jest.fn().mockReturnValue({ width: 100, height: 300 }),
+      render: jest.fn().mockReturnValue({ promise: Promise.resolve(), cancel: jest.fn() }),
+      cleanup: jest.fn(),
+    };
+    (pdfjs.getDocument as jest.Mock).mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 2,
+        getPage: jest.fn().mockResolvedValue(page),
+        loadingTask: { destroy: jest.fn() },
+      }),
+    });
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 50, y: 150 } });
+    });
+    expect(await result).toBe(true);
+    expect(shownPage()).toBe(1);
+    expect(await ref.current!.getPosition()).toEqual({
+      page: 1,
+      point: { x: -50, y: 300 },
+      zoom: 1,
+    });
+  });
+
+  it.each(['continuous', 'book'] as const)(
+    'round-trips saved positions with pinch zoom in %s mode',
+    async (displayMode) => {
+      setPageCount(3, 400, 800);
+      const ref = createRef<ExpoPdfMarkupViewRef>();
+      await render({ ref, displayMode });
+      installPositionGeometry();
+      zoomIn();
+      const zoom = (await ref.current!.getPosition())!.zoom;
+      expect(zoom).toBeGreaterThan(2);
+      let result!: Promise<boolean>;
+
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 350, y: 350 }, topInset: 10 });
+      });
+      expect(await result).toBe(true);
+      const original = (await ref.current!.getPosition())!;
+      expect(original.page).toBe(1);
+      expect(original.zoom).toBe(zoom);
+      expect(view().scrollLeft).toBeGreaterThan(0);
+      expect(original.point.y).toBeGreaterThan(350);
+      const { scrollLeft, scrollTop } = view();
+
+      // A horizontally visible point should keep the existing horizontal scroll.
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 350, y: 450 } });
+      });
+      expect(await result).toBe(true);
+      expect(view().scrollLeft).toBeCloseTo(scrollLeft);
+      expect(view().scrollTop).not.toBeCloseTo(scrollTop);
+
+      await act(async () => {
+        result = ref.current!.restorePosition({ page: 0, point: { x: 0, y: 800 }, zoom: 1 });
+      });
+      expect(await result).toBe(true);
+      expect((await ref.current!.getPosition())!.zoom).toBe(1);
+      const saved = JSON.parse(JSON.stringify(original)) as typeof original;
+      await act(async () => {
+        result = ref.current!.restorePosition(saved);
+      });
+      expect(await result).toBe(true);
+      const restored = (await ref.current!.getPosition())!;
+      expect(restored.page).toBe(original.page);
+      expect(restored.zoom).toBe(original.zoom);
+      expect(restored.point.x).toBeCloseTo(original.point.x);
+      expect(restored.point.y).toBeCloseTo(original.point.y);
+      expect(view().scrollLeft).toBeCloseTo(scrollLeft);
+      expect(view().scrollTop).toBeCloseTo(scrollTop);
+    }
+  );
+
+  it('restores a saved position against the new layout after a mode switch and resize', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    const resizeGeometry = installPositionGeometry();
+    let result!: Promise<boolean>;
+    const position = { page: 1, point: { x: 150, y: 600 }, zoom: 2 };
+    await act(async () => {
+      result = ref.current!.restorePosition(position);
+    });
+    expect(await result).toBe(true);
+    expect(await ref.current!.getPosition()).toEqual(position);
+    await render({ ref, displayMode: 'book' });
+    resizeGeometry(500, 400);
+    await act(async () => {
+      result = ref.current!.restorePosition(position);
+    });
+    expect(await result).toBe(true);
+    expect(await ref.current!.getPosition()).toEqual(position);
+  });
+
+  it('waits for the new book layout when zoom exposes scrollbars', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    const resizeGeometry = installPositionGeometry();
+    // The browser's scrollbars appear before ResizeObserver delivers the new content box.
+    resizeGeometry(385, 585, false);
+    const position = { page: 1, point: { x: 100, y: 500 }, zoom: 2 };
+    let move!: Promise<boolean>;
+    const settled = jest.fn();
+    await act(async () => {
+      move = ref.current!.restorePosition(position);
+      void move.then(settled);
+    });
+    expect(settled).not.toHaveBeenCalled();
+    resizeGeometry(385, 585);
+    expect(await move).toBe(true);
+    const saved = (await ref.current!.getPosition())!;
+    expect(saved.page).toBe(position.page);
+    expect(saved.zoom).toBe(position.zoom);
+    expect(saved.point.x).toBeCloseTo(position.point.x);
+    expect(saved.point.y).toBeCloseTo(position.point.y);
+  });
+
+  it('slides to a non-adjacent fit-book page and cancels an interrupted slide', async () => {
+    setPageCount(4, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+    const arrived = jest.fn();
+    const options = { page: 3, point: { x: 200, y: 400 }, animated: true };
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+      void result.then(arrived);
+    });
+    expect(shownPage()).toBe(0);
+    expect(view().querySelector('[data-book-slot="3"]')).not.toBeNull();
+    act(() => jest.advanceTimersByTime(60));
+    expect(arrived).not.toHaveBeenCalled();
+    pointer('pointerdown', 200, 300);
+    expect(await result).toBe(false);
+    pointer('pointercancel', 200, 300);
+    finishAnimations();
+    expect(shownPage()).toBe(0);
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    finishAnimations();
+    expect(await result).toBe(true);
+    expect(shownPage()).toBe(3);
+
+    const saved = await ref.current!.getPosition();
+    await act(async () => {
+      result = ref.current!.restorePosition(
+        { page: 0, point: { x: 0, y: 800 }, zoom: 1 },
+        { animated: true }
+      );
+    });
+    act(() => jest.advanceTimersByTime(60));
+    await act(async () => {
+      expect(await ref.current!.getPosition()).toEqual(saved);
+    });
+    expect(await result).toBe(false);
+    finishAnimations();
+    expect(shownPage()).toBe(3);
+  });
+
+  it('lands immediately in fit-book mode with reduced motion', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    const previous = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+    try {
+      let result!: Promise<boolean>;
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 2, point: { x: 0, y: 600 }, animated: true });
+      });
+      expect(await result).toBe(true);
+      expect(shownPage()).toBe(2);
+    } finally {
+      window.matchMedia = previous;
+    }
+  });
+
+  it('cancels a zoomed book move when the reader turns a page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    zoomIn();
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 300, y: 300 }, animated: true });
+    });
+    act(() => jest.advanceTimersByTime(40));
+    press('ArrowRight');
+    expect(await result).toBe(false);
+    expect(shownPage()).toBe(2);
+    expect((await ref.current!.getPosition())!.zoom).toBe(1);
+  });
+
+  it('settles animated moves only on arrival and resolves false if interrupted by touch, a call or page prop', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+    const options = { page: 2, point: { x: 0, y: 600 }, animated: true };
+    let result!: Promise<boolean>;
+    const arrived = jest.fn();
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+      void result.then(arrived);
+    });
+    expect(arrived).not.toHaveBeenCalled();
+    act(() => jest.advanceTimersByTime(40));
+    expect(view().scrollTop).toBeGreaterThan(0);
+    pointer('pointerdown', 100, 100);
+    expect(await result).toBe(false);
+    const interruptedTop = view().scrollTop;
+    finishAnimations();
+    expect(view().scrollTop).toBe(interruptedTop);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    await ref.current!.getPosition();
+    expect(await result).toBe(false);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    let replacement!: Promise<boolean>;
+    await act(async () => {
+      replacement = ref.current!.showPoint({ page: 0, point: { x: 0, y: 800 } });
+    });
+    expect(await result).toBe(false);
+    expect(await replacement).toBe(true);
+    expect(view().scrollTop).toBe(0);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    await render({ ref, page: 1 });
+    expect(await result).toBe(false);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    finishAnimations();
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1816);
+  });
+
+  it('respects reduced motion for an animated move', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+    const previous = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+    try {
+      let result!: Promise<boolean>;
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 0, y: 600 }, animated: true });
+      });
+      expect(await result).toBe(true);
+      expect(view().scrollTop).toBe(1008);
+    } finally {
+      window.matchMedia = previous;
+    }
   });
 
   it('swiping left turns to the next page and reports it once', async () => {
@@ -623,6 +1052,216 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     expect(view().style.overflowY).toBe('scroll');
   });
 
+  it('reports the visible-page point of a tap on a scrolled continuous page', async () => {
+    setPageCount(3, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ onPagePress });
+    const page = mockPageBounds(1, 20, 80, 400, 500);
+
+    tap(60, 480, page);
+
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 1, point: { x: 80, y: 200 } },
+    });
+  });
+
+  // PDF.js reports the viewport dimensions of the rotated crop box; the view must use that
+  // visible-page rectangle, even for a nonzero crop origin or a landscape rotation.
+  it.each([
+    {
+      name: 'rotated',
+      width: 1000,
+      height: 800,
+      top: 140,
+      cssHeight: 320,
+      x: 32,
+      y: 412,
+      point: { x: 80, y: 120 },
+    },
+    {
+      name: 'cropped',
+      width: 600,
+      height: 840,
+      top: 20,
+      cssHeight: 560,
+      x: 60,
+      y: 500,
+      point: { x: 90, y: 120 },
+    },
+  ])(
+    'reports coordinates in the $name page viewport',
+    async ({ width, height, top, cssHeight, x, y, point }) => {
+      setPageCount(1, width, height);
+      const onPagePress = jest.fn();
+      await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress });
+      const page = mockPageBounds(0, 0, top, 400, cssHeight);
+      expect(page.style.width).toBe('400px');
+      expect(page.style.height).toBe(`${cssHeight}px`);
+
+      tap(x, y);
+      expect(onPagePress).toHaveBeenCalledWith({ nativeEvent: { page: 0, point } });
+    }
+  );
+
+  it.each(['continuous', 'book'] as const)(
+    'reports the same visible-page point after zooming in %s mode',
+    async (displayMode) => {
+      setPageCount(1, 800, 1000);
+      const onPagePress = jest.fn();
+      await render({ displayMode, onPagePress });
+      act(() => {
+        view().dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -100,
+            clientX: 200,
+            clientY: 300,
+          })
+        );
+      });
+      finishAnimations();
+      // One 10% zoom step, with the pointer as the zoom origin, scrolls the content to (20, 30).
+      const top = displayMode === 'book' ? 25 : -30;
+      mockPageBounds(0, -20, top, 440, 550);
+
+      tap(24, top + 440);
+      expect(onPagePress).toHaveBeenCalledTimes(1);
+      expect(onPagePress).toHaveBeenCalledWith({
+        nativeEvent: { page: 0, point: { x: 80, y: 200 } },
+      });
+    }
+  );
+
+  it('switches edge taps between navigation and page presses without moving the view', async () => {
+    setPageCount(3, 800, 1000);
+    const onPagePress = jest.fn();
+    const onPageChanged = jest.fn();
+    await render({ displayMode: 'book', onPagePress, onPageChanged });
+    mockPageBounds(0, 0, 50, 400, 500);
+    tap(380);
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).not.toHaveBeenCalled();
+
+    await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress, onPageChanged });
+    expect(shownPage()).toBe(1);
+    mockPageBounds(1, 0, 50, 400, 500);
+    tap(380);
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 1, point: { x: 760, y: 500 } },
+    });
+
+    swipe(300, 100);
+    expect(shownPage()).toBe(2);
+    press('ArrowLeft');
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+
+    await render({ displayMode: 'book', edgeTapsTurnPages: true, onPagePress, onPageChanged });
+    tap(20);
+    expect(shownPage()).toBe(0);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['continuous', 'book'] as const)(
+    'reports only an ordinary single tap in %s mode',
+    async (displayMode) => {
+      setPageCount(3, 800, 1000);
+      const onPagePress = jest.fn();
+      const props = { displayMode, edgeTapsTurnPages: false, onPagePress };
+      await render(props);
+      const page = mockPageBounds(0, 0, 50, 400, 500);
+
+      // Two nearby edge taps within the double-tap interval.
+      pointer('pointerdown', 380, 300);
+      pointer('pointerup', 380, 300);
+      act(() => jest.advanceTimersByTime(100));
+      pointer('pointerdown', 381, 301);
+      pointer('pointerup', 381, 301);
+      finishAnimations();
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      // A drag returning to its origin, a long press, a pinch, cancellation and blank space.
+      pointer('pointerdown', 200, 300);
+      pointer('pointermove', 200, 380);
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      act(() => jest.advanceTimersByTime(700));
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      pointer('pointerdown', 180, 300, view(), 2);
+      pointer('pointermove', 160, 300, view(), 2);
+      pointer('pointerup', 160, 300, view(), 2);
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      pointer('pointercancel', 200, 300);
+      tap(200, 20);
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      await render({ ...props, annotationMode: 'move' });
+      tap(200, 300, page.querySelector('[data-pdf-layer="annotations"]')!);
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      await render(props);
+      tap(200, 300);
+      expect(onPagePress).toHaveBeenCalledTimes(1);
+      expect(onPagePress).toHaveBeenCalledWith({
+        nativeEvent: { page: 0, point: { x: 400, y: 500 } },
+      });
+    }
+  );
+
+  it('uses the second touch-down to recognize a double tap across the timer boundary', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 380, 300);
+    pointer('pointerup', 380, 300);
+    act(() => jest.advanceTimersByTime(280));
+    pointer('pointerdown', 381, 301);
+    act(() => jest.advanceTimersByTime(80));
+    expect(onPagePress).not.toHaveBeenCalled();
+    pointer('pointerup', 381, 301);
+    finishAnimations();
+    expect(onPagePress).not.toHaveBeenCalled();
+
+    tap(200, 300);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports distinct quick taps and a single tap followed by a drag', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    tap(300, 300);
+    expect(onPagePress.mock.calls.map(([event]) => event.nativeEvent.point)).toEqual([
+      { x: 200, y: 500 },
+      { x: 600, y: 500 },
+    ]);
+    onPagePress.mockClear();
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    drag(100, 200);
+    finishAnimations();
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 0, point: { x: 200, y: 500 } },
+    });
+  });
+
   describe('hardware keys', () => {
     it.each(['ArrowRight', 'ArrowDown', 'PageDown'])('%s turns to the next page', async (key) => {
       const onPageChanged = jest.fn();
@@ -915,6 +1554,456 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
 
       expect(press('ArrowRight').defaultPrevented).toBe(false);
       expect(onPageChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('read-only annotations', () => {
+    const setJson = (...annotations: Annotation[]) => JSON.stringify({ version: 1, annotations });
+    const readonly: Annotation = {
+      id: 'shared',
+      type: 'ink',
+      page: 0,
+      color: '#112233',
+      lineWidth: 3,
+      paths: [
+        [
+          { x: 100, y: 200 },
+          { x: 200, y: 200 },
+        ],
+      ],
+    };
+    const editable: Annotation = {
+      id: 'shared',
+      type: 'highlight',
+      page: 0,
+      color: '#445566',
+      alpha: 0.6,
+      bounds: { x: 100, y: 190, width: 100, height: 20 },
+    };
+    type Paint = { kind: string; color: string; alpha: number };
+    let canvasPaints: Map<HTMLCanvasElement, Paint[]>;
+    let canvasPathPoints: Map<HTMLCanvasElement, number[][]>;
+
+    beforeEach(() => {
+      canvasPaints = new Map();
+      canvasPathPoints = new Map();
+      HTMLCanvasElement.prototype.getContext = jest.fn(function (this: HTMLCanvasElement) {
+        const paints: Paint[] = [];
+        const points: number[][] = [];
+        canvasPaints.set(this, paints);
+        canvasPathPoints.set(this, points);
+        const savedAlpha: number[] = [];
+        return {
+          globalAlpha: 1,
+          strokeStyle: '',
+          fillStyle: '',
+          save() {
+            savedAlpha.push(this.globalAlpha);
+          },
+          restore() {
+            this.globalAlpha = savedAlpha.pop()!;
+          },
+          scale: jest.fn(),
+          beginPath: jest.fn(),
+          moveTo(x: number, y: number) {
+            points.push([x, y]);
+          },
+          lineTo(x: number, y: number) {
+            points.push([x, y]);
+          },
+          setLineDash: jest.fn(),
+          stroke() {
+            paints.push({ kind: 'stroke', color: this.strokeStyle, alpha: this.globalAlpha });
+          },
+          fillRect() {
+            paints.push({ kind: 'fillRect', color: this.fillStyle, alpha: this.globalAlpha });
+          },
+          fillText() {
+            paints.push({ kind: 'fillText', color: this.fillStyle, alpha: this.globalAlpha });
+          },
+          strokeRect() {
+            paints.push({ kind: 'strokeRect', color: this.strokeStyle, alpha: this.globalAlpha });
+          },
+        };
+      }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    });
+
+    function pagePaints(page = 0): Paint[] {
+      // Absolutely positioned canvases are stacked in DOM order.
+      return Array.from(
+        view().querySelectorAll<HTMLCanvasElement>(`[data-pdf-page="${page}"] canvas`)
+      ).flatMap((canvas) => canvasPaints.get(canvas) ?? []);
+    }
+
+    it.each(['continuous', 'book'] as const)(
+      'draws read-only ink beneath editable markup with the same id in %s mode',
+      async (displayMode) => {
+        await render({
+          displayMode,
+          readOnlyAnnotations: setJson(readonly),
+          annotations: setJson(editable),
+          annotationMode: 'move',
+        });
+        expect(pagePaints()).toEqual([
+          { kind: 'stroke', color: '#112233', alpha: 1 },
+          { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+          { kind: 'strokeRect', color: '#0A84FF', alpha: 1 },
+        ]);
+      }
+    );
+
+    it('multiplies per-annotation opacity for every type, preserving duplicate IDs', async () => {
+      const bounds = { x: 100, y: 190, width: 100, height: 20 };
+      const props = {
+        readOnlyAnnotations: setJson(
+          readonly,
+          editable,
+          { id: 'shared', page: 0, type: 'underline', color: '#778899', bounds },
+          { id: 'shared', page: 0, type: 'text', color: '#AABBCC', bounds, contents: 'Note' },
+          {
+            id: 'shared',
+            page: 0,
+            type: 'freeText',
+            color: '#BBCADD',
+            bounds,
+            contents: 'Free text',
+          },
+          { id: 'shared', page: 0, type: 'stamp', color: '#DDEEFF', bounds, text: '🎵' }
+        ),
+        annotations: setJson(editable),
+        onAnnotationsChanged: jest.fn(),
+      };
+      await render({ ...props, readOnlyAnnotationsOpacity: 0.5 });
+      expect(pagePaints()).toEqual([
+        { kind: 'stroke', color: '#112233', alpha: 0.5 },
+        { kind: 'fillRect', color: '#445566', alpha: 0.3 },
+        { kind: 'stroke', color: '#778899', alpha: 0.5 },
+        { kind: 'fillText', color: '#AABBCC', alpha: 0.5 },
+        { kind: 'fillText', color: '#BBCADD', alpha: 0.5 },
+        { kind: 'fillText', color: '#DDEEFF', alpha: 0.5 },
+        { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+      ]);
+      await render({ ...props, readOnlyAnnotationsOpacity: -2 });
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([0, 0, 0, 0, 0, 0, 0.6]);
+      await render({ ...props, readOnlyAnnotationsOpacity: 2 });
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([1, 0.6, 1, 1, 1, 1, 0.6]);
+      await render(props);
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([1, 0.6, 1, 1, 1, 1, 0.6]);
+      expect(props.onAnnotationsChanged).not.toHaveBeenCalled();
+    });
+
+    it('loads read-only annotation fonts and ignores completion for a superseded set', async () => {
+      let completeFontLoad!: () => void;
+      const fontLoad = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            completeFontLoad = resolve;
+          })
+      );
+      Object.defineProperty(document, 'fonts', { configurable: true, value: { load: fontLoad } });
+      try {
+        await render({
+          readOnlyAnnotations: setJson({
+            id: 'text',
+            page: 0,
+            type: 'text',
+            color: '#AABBCC',
+            bounds: { x: 100, y: 190, width: 100, height: 20 },
+            contents: 'Note',
+            fontFamily: 'CustomFont',
+          }),
+        });
+        expect(fontLoad).toHaveBeenCalledWith('16px CustomFont');
+        await render({ readOnlyAnnotations: setJson(readonly) });
+        completeFontLoad();
+        await flush();
+        expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      } finally {
+        delete (document as { fonts?: unknown }).fonts;
+      }
+    });
+
+    it.each([
+      undefined,
+      '',
+      '{invalid',
+      '{"annotations":[null]}',
+      JSON.stringify({
+        annotations: [
+          {
+            ...editable,
+            type: 'text',
+            contents: 'Note',
+            fontFamily: { toString: false },
+          },
+        ],
+      }),
+      JSON.stringify({
+        annotations: [{ ...editable, bounds: { ...editable.bounds, x: { toString: false } } }],
+      }),
+    ])(
+      'clears read-only marks for input %s while retaining the editable set',
+      async (readOnlyAnnotations) => {
+        const props = { annotations: setJson(editable), onAnnotationsChanged: jest.fn() };
+        await render({ ...props, readOnlyAnnotations: setJson(readonly) });
+        expect(pagePaints().map((paint) => paint.color)).toEqual(['#112233', '#445566']);
+        await render({ ...props, readOnlyAnnotations });
+        expect(pagePaints()).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.6 }]);
+        expect(props.onAnnotationsChanged).not.toHaveBeenCalled();
+      }
+    );
+
+    const readonlyOnly: Annotation = {
+      ...readonly,
+      id: 'outside',
+      color: '#223344',
+      paths: [
+        [
+          { x: 300, y: 200 },
+          { x: 400, y: 200 },
+        ],
+      ],
+    };
+
+    function editableCanvas(): HTMLCanvasElement {
+      return view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    }
+
+    function emitted(onAnnotationsChanged: jest.Mock): Annotation[] {
+      return JSON.parse(onAnnotationsChanged.mock.calls.at(-1)![0].nativeEvent.annotations)
+        .annotations;
+    }
+
+    it('draws and erases only editable marks, even where layers share an id', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: setJson(readonly, readonlyOnly),
+        annotations: setJson(editable),
+        onAnnotationsChanged,
+      };
+      await render({ ...props, annotationMode: 'ink' });
+      drag(20, 40, 50, editableCanvas());
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        editable,
+        expect.objectContaining({ type: 'ink', page: 0 }),
+      ]);
+      await render({ ...props, annotationMode: 'eraser' });
+      // On the 400px-wide view of a 612pt page, (230, 387) hits only read-only ink.
+      tap(230, 387, editableCanvas());
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+      // (98, 387) hits both layers. The editable highlight is erased.
+      tap(98, 387, editableCanvas());
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(2);
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        expect.objectContaining({ type: 'ink', page: 0 }),
+      ]);
+      expect(
+        pagePaints()
+          .slice(0, 2)
+          .map((paint) => paint.color)
+      ).toEqual(['#112233', '#223344']);
+    });
+
+    it('ignores a read-only move target and completes an editable move across a layer update', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: setJson(readonly, readonlyOnly),
+        annotations: setJson(editable),
+        onAnnotationsChanged,
+        annotationMode: 'move' as const,
+      };
+      await render(props);
+      drag(230, 250, 387, editableCanvas());
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      const canvas = editableCanvas();
+      pointer('pointerdown', 98, 387, canvas);
+      pointer('pointermove', 130, 387, canvas);
+      await render({
+        ...props,
+        readOnlyAnnotations: setJson(readonlyOnly),
+        readOnlyAnnotationsOpacity: 0.3,
+      });
+      expect(editableCanvas()).toBe(canvas);
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      pointer('pointerup', 130, 387, canvas);
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+      const moved = emitted(onAnnotationsChanged);
+      expect(moved).toEqual([expect.objectContaining({ id: editable.id, type: 'highlight' })]);
+      expect((moved[0] as typeof editable).bounds.x).toBeCloseTo(149, 0);
+      expect((moved[0] as typeof editable).bounds.y).toBe(190);
+      expect(pagePaints()[0]).toEqual({ kind: 'stroke', color: '#223344', alpha: 0.3 });
+    });
+
+    it('creates new text at a read-only text and edits an editable text sharing its id', async () => {
+      const editableText: Annotation = {
+        id: 'same-note',
+        type: 'text',
+        page: 0,
+        color: '#112233',
+        contents: 'Editable',
+        bounds: { x: 50, y: 400, width: 100, height: 40 },
+      };
+      const readOnlyText: Annotation = {
+        ...editableText,
+        color: '#445566',
+        contents: 'Read only',
+        bounds: { ...editableText.bounds, x: 300 },
+      };
+      const onAnnotationsChanged = jest.fn();
+      const onTextInputRequested = jest
+        .fn()
+        .mockResolvedValueOnce('New')
+        .mockResolvedValueOnce('Edited');
+      await render({
+        annotations: setJson(editableText),
+        readOnlyAnnotations: setJson(readOnlyText),
+        annotationMode: 'text',
+        onAnnotationsChanged,
+        onTextInputRequested,
+      });
+      tap(230, 243, editableCanvas());
+      await flush();
+      expect(onTextInputRequested).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ mode: 'create', currentText: undefined })
+      );
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        editableText,
+        expect.objectContaining({ type: 'text', contents: 'New' }),
+      ]);
+      tap(65, 243, editableCanvas());
+      await flush();
+      expect(onTextInputRequested).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ mode: 'edit', currentText: 'Editable' })
+      );
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        expect.objectContaining({ id: 'same-note', contents: 'Edited' }),
+        expect.objectContaining({ type: 'text', contents: 'New' }),
+      ]);
+    });
+
+    it('swaps the sets in one update, drawing and editing only the newly editable set', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = { annotationMode: 'eraser' as const, onAnnotationsChanged };
+      await render({
+        ...props,
+        annotations: setJson(editable),
+        readOnlyAnnotations: setJson(readonly),
+      });
+      await render({
+        ...props,
+        annotations: setJson(readonly),
+        readOnlyAnnotations: setJson(editable),
+      });
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      expect(pagePaints()).toEqual([
+        { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+        { kind: 'stroke', color: '#112233', alpha: 1 },
+        { kind: 'strokeRect', color: '#0A84FF', alpha: 1 },
+      ]);
+      tap(98, 387, editableCanvas());
+      expect(emitted(onAnnotationsChanged)).toEqual([]);
+      expect(pagePaints()).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.6 }]);
+    });
+
+    it.each([
+      ['ink', 'stroke'],
+      ['highlight', 'strokeRect'],
+      ['underline', 'strokeRect'],
+    ] as const)(
+      'preserves an in-progress %s preview and gesture across read-only changes',
+      async (annotationMode, previewKind) => {
+        const onAnnotationsChanged = jest.fn();
+        const props = { annotationMode, onAnnotationsChanged };
+        await render({ ...props, readOnlyAnnotations: setJson(readonly) });
+        const canvas = editableCanvas();
+        pointer('pointerdown', 20, 40, canvas);
+        pointer('pointermove', 40, 60, canvas);
+        const preview = { kind: previewKind, color: '#FF0000', alpha: 1 };
+        expect(pagePaints()).toContainEqual(preview);
+        await render({ ...props, readOnlyAnnotations: undefined });
+        expect(editableCanvas()).toBe(canvas);
+        expect(pagePaints()).toEqual([preview]);
+        expect(onAnnotationsChanged).not.toHaveBeenCalled();
+        pointer('pointerup', 40, 60, canvas);
+        expect(emitted(onAnnotationsChanged)).toEqual([
+          expect.objectContaining({ type: annotationMode, page: 0 }),
+        ]);
+      }
+    );
+
+    it('updates the layer at the current page with no document reload or zoom/scroll change', async () => {
+      const onPageChanged = jest.fn();
+      const onAnnotationsChanged = jest.fn();
+      const props = { displayMode: 'book' as const, page: 2, onPageChanged, onAnnotationsChanged };
+      await render({ ...props, readOnlyAnnotations: setJson({ ...readonly, page: 2 }) });
+      zoomIn();
+      view().scrollLeft = 100;
+      view().scrollTop = 200;
+      const zoom = (view().firstChild as HTMLElement).style.zoom;
+      const loads = (pdfjs.getDocument as jest.Mock).mock.calls.length;
+      onPageChanged.mockClear();
+      await render({
+        ...props,
+        readOnlyAnnotations: setJson({ ...editable, page: 2 }),
+        readOnlyAnnotationsOpacity: 0.5,
+      });
+      expect(shownPage()).toBe(2);
+      expect((view().firstChild as HTMLElement).style.zoom).toBe(zoom);
+      expect(view().scrollLeft).toBe(100);
+      expect(view().scrollTop).toBe(200);
+      expect(pagePaints(2)).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.3 }]);
+      expect((pdfjs.getDocument as jest.Mock).mock.calls.length).toBe(loads);
+      expect(onPageChanged).not.toHaveBeenCalled();
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    });
+
+    it('draws array-form ink supplied before loading and reapplies it to a new source', async () => {
+      const loadedDoc = setPageCount(1);
+      let completeLoad!: () => void;
+      const pending = new Promise<typeof loadedDoc>((resolve) => {
+        completeLoad = () => resolve(loadedDoc);
+      });
+      (pdfjs.getDocument as jest.Mock).mockReturnValueOnce({ promise: pending });
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: JSON.stringify({
+          version: 1,
+          annotations: [
+            {
+              ...readonly,
+              paths: [
+                [
+                  [100, 200],
+                  [200, 200],
+                ],
+              ],
+            },
+          ],
+        }),
+        onAnnotationsChanged,
+      };
+      await render(props);
+      expect(pagePaints()).toEqual([]);
+      completeLoad();
+      await flush();
+      expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      const canvas = view().querySelector<HTMLCanvasElement>(
+        '[data-pdf-layer="read-only-annotations"]'
+      )!;
+      expect(canvas.style.pointerEvents).toBe('none');
+      const points = canvasPathPoints.get(canvas)!;
+      expect(points).toHaveLength(2);
+      expect(points[0]![0]).toBeCloseTo(65.36, 2);
+      expect(points[0]![1]).toBeCloseTo(386.93, 2);
+      expect(points[1]![0]).toBeCloseTo(130.72, 2);
+      expect(points[1]![1]).toBeCloseTo(386.93, 2);
+      setPageCount(2);
+      await render({ ...props, source: 'other.pdf' });
+      expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      expect(pagePaints(1)).toEqual([]);
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
     });
   });
 

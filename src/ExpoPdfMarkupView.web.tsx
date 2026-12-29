@@ -5,7 +5,10 @@ import * as React from 'react';
 import type {
   Annotation,
   AnnotationMode,
+  AnnotationPoint,
   ExpoPdfMarkupViewProps,
+  ShowPointOptions,
+  ViewPosition,
   TextAnnotation,
   TextInputRequest,
 } from './ExpoPdfMarkup.types';
@@ -17,6 +20,7 @@ import {
   hitTestAnnotation,
   newAnnotationId,
   parseAnnotationsOrEmpty,
+  pdfToCanvas,
   serializeAnnotations,
   translateAnnotation,
 } from './web/annotationUtils';
@@ -81,6 +85,8 @@ type PageViewProps = {
   pageIndex: number;
   meta: PdfPageMeta;
   annotations: Annotation[];
+  readOnlyAnnotations: Annotation[];
+  readOnlyAnnotationsOpacity: number;
   annotationMode: AnnotationMode;
   annotationColor: string;
   annotationLineWidth: number;
@@ -97,11 +103,28 @@ type PageViewProps = {
   containerRef: (el: HTMLDivElement | null) => void;
 };
 
+/** CSS @font-face fonts may need loading explicitly before drawing onto a canvas. */
+function annotationFontFamilies(annotations: Annotation[], pageIndex: number): string[] {
+  return [
+    ...new Set(
+      annotations
+        .filter(
+          (a): a is TextAnnotation =>
+            a.page === pageIndex && (a.type === 'text' || a.type === 'freeText')
+        )
+        .map((a) => a.fontFamily)
+        .filter((f): f is string => Boolean(f))
+    ),
+  ];
+}
+
 function PageView({
   doc,
   pageIndex,
   meta,
   annotations,
+  readOnlyAnnotations,
+  readOnlyAnnotationsOpacity,
   annotationMode,
   annotationColor,
   annotationLineWidth,
@@ -115,6 +138,7 @@ function PageView({
   containerRef,
 }: PageViewProps) {
   const pdfCanvasRef = React.useRef<HTMLCanvasElement>(null);
+  const readOnlyCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const annotCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const pageRef = React.useRef<PDFPageProxy | null>(null);
   const renderTaskRef = React.useRef<ReturnType<PDFPageProxy['render']> | null>(null);
@@ -173,6 +197,38 @@ function PageView({
     };
   }, [doc, pageIndex, meta, dpr]);
 
+  const readOnlyPageAnnotations = React.useMemo(
+    () => readOnlyAnnotations.filter((annotation) => annotation.page === pageIndex),
+    [readOnlyAnnotations, pageIndex]
+  );
+  React.useEffect(() => {
+    const canvas = readOnlyCanvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    function redraw(canvas: HTMLCanvasElement) {
+      if (cancelled) return;
+      canvas.width = meta.canvasWidth;
+      canvas.height = meta.canvasHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(dpr, dpr);
+      drawAnnotationsOnCanvas(ctx, readOnlyPageAnnotations, pageIndex, meta, {
+        opacity: readOnlyAnnotationsOpacity,
+      });
+    }
+    redraw(canvas);
+    const fontFamilies = annotationFontFamilies(readOnlyPageAnnotations, pageIndex);
+    if (fontFamilies.length && typeof document !== 'undefined' && document.fonts) {
+      Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).then(
+        () => redraw(canvas),
+        () => redraw(canvas)
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [readOnlyPageAnnotations, readOnlyAnnotationsOpacity, pageIndex, meta, dpr]);
+
   // Draw annotations on annotCanvas
   const redrawAnnotations = React.useCallback(
     (liveInkPoints?: { x: number; y: number }[], dragRect?: DOMRect) => {
@@ -222,17 +278,7 @@ function PageView({
     // CSS @font-face fonts (e.g. loaded via expo-font on web) may not be available to canvas
     // until explicitly requested via document.fonts.load(). Collect the unique font families
     // used by text annotations on this page and load them before drawing.
-    const fontFamilies = [
-      ...new Set(
-        annotations
-          .filter(
-            (a): a is TextAnnotation =>
-              a.page === pageIndex && (a.type === 'text' || a.type === 'freeText')
-          )
-          .map((a) => a.fontFamily)
-          .filter((f): f is string => Boolean(f))
-      ),
-    ];
+    const fontFamilies = annotationFontFamilies(annotations, pageIndex);
     if (fontFamilies.length > 0 && typeof document !== 'undefined') {
       Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).finally(() =>
         redrawAnnotations()
@@ -439,6 +485,20 @@ function PageView({
           pointerEvents: 'none',
         }}
       />
+      {readOnlyPageAnnotations.length > 0 && (
+        <canvas
+          ref={readOnlyCanvasRef}
+          data-pdf-layer="read-only-annotations"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: cssWidth,
+            height: cssHeight,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       <canvas
         ref={annotCanvasRef}
         data-pdf-layer="annotations"
@@ -465,26 +525,111 @@ function PageView({
 
 /** Duration of the book mode slide, in ms. */
 const TURN_DURATION_MS = 250;
+const MAX_PRESS_DURATION_MS = 500;
+const DOUBLE_TAP_INTERVAL_MS = 300;
+const DOUBLE_TAP_SLOP_PX = 25;
 
-type BookGesture = {
+type PositionMove = {
+  options: ShowPointOptions;
+  restoreZoom?: number;
+  resolve: (arrived: boolean) => void;
+  frame: number | null;
+  fitBookSlide: boolean;
+};
+
+/** Read the page closest to the top of the viewport, including points in page margins. */
+function readViewPosition(
+  view: HTMLDivElement,
+  pageContainers: (HTMLDivElement | null)[],
+  metas: PdfPageMeta[],
+  zoom: number,
+  bookPage?: number,
+  bookSlideOffset = 0
+): ViewPosition | null {
+  const viewRect = view.getBoundingClientRect();
+  const left = viewRect.left + view.clientLeft;
+  const top = viewRect.top + view.clientTop;
+  let nearest = Infinity;
+  let position: ViewPosition | null = null;
+  for (let page = 0; page < metas.length; page++) {
+    if (bookPage !== undefined && bookPage !== page) continue;
+    const container = pageContainers[page];
+    const meta = metas[page]!;
+    if (!container) continue;
+    const rect = container.getBoundingClientRect();
+    const distance = Math.max(0, rect.top - top, top - rect.bottom);
+    if (distance >= nearest) continue;
+    nearest = distance;
+    position = {
+      page,
+      point: canvasToPdf(
+        left - rect.left + bookSlideOffset,
+        top - rect.top,
+        meta.scale * zoom,
+        meta.pdfHeight
+      ),
+      zoom,
+    };
+    if (distance === 0) break;
+  }
+  return position;
+}
+
+function clampScroll(value: number, extent: number, viewport: number): number {
+  return Math.max(0, Math.min(value, extent - viewport));
+}
+
+/** Scrolling can expose a classic scrollbar, changing the content box before ResizeObserver fires. */
+function isCurrentLayout(view: HTMLDivElement, size: { width: number; height: number }): boolean {
+  const style = window.getComputedStyle(view);
+  const width =
+    view.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+  const height =
+    view.clientHeight -
+    (parseFloat(style.paddingTop) || 0) -
+    (parseFloat(style.paddingBottom) || 0);
+  // clientWidth/Height are rounded to whole CSS pixels, unlike ResizeObserver contentRect.
+  return Math.abs(width - size.width) <= 1 && Math.abs(height - size.height) <= 1;
+}
+
+type PageGesture = {
+  startedAt: number;
+  reportPress: boolean;
   startX: number;
   startY: number;
   lastX: number;
   lastY: number;
-  /** `'turn'` drags the page sideways; `'pan'` scrolls a zoomed page. */
-  kind: 'turn' | 'pan';
+  /** Book turns drag sideways, book pans scroll a zoomed page, and continuous presses just observe. */
+  kind: 'turn' | 'pan' | 'press';
   moved: boolean;
   /** Recent positions, oldest first, for the speed at release. */
   samples: PointerSample[];
 };
 
+type PendingPagePress = {
+  page: number;
+  point: AnnotationPoint;
+  clientX: number;
+  clientY: number;
+  timeStamp: number;
+  waitingForSecondUp: boolean;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+function containsPoint(rect: DOMRect, x: number, y: number): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
+
 export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const {
+    ref,
     source,
     displayMode = 'continuous',
     page: propPage,
     backgroundColor = '#f0f0f0',
     annotations: annotationsProp,
+    readOnlyAnnotations: readOnlyAnnotationsProp,
+    readOnlyAnnotationsOpacity = 1,
     inkPointFormat = 'object',
     annotationMode = 'none',
     annotationColor = '#FF0000',
@@ -493,6 +638,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     stampText,
     stampSize = 48,
     onPageChanged,
+    onPagePress,
+    edgeTapsTurnPages = true,
     onLoadComplete,
     onError,
     onAnnotationsChanged,
@@ -507,26 +654,82 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const [doc, setDoc] = React.useState<PDFDocumentProxy | null>(null);
   const [pageSizes, setPageSizes] = React.useState<PageSize[]>([]);
   const [annotations, setAnnotations] = React.useState<Annotation[]>([]);
+  const readOnlyAnnotations = React.useMemo(
+    () =>
+      parseAnnotationsOrEmpty(readOnlyAnnotationsProp, { preserveDuplicateIds: true }).annotations,
+    [readOnlyAnnotationsProp]
+  );
   const lastAnnotationsJsonRef = React.useRef<string | undefined>(undefined);
   const pageContainerRefs = React.useRef<(HTMLDivElement | null)[]>([]);
   const docRef = React.useRef<PDFDocumentProxy | null>(null);
   const loadingSourceRef = React.useRef<string | null>(null);
   const [zoomLevel, setZoomLevel] = React.useState(1);
   const zoomRef = React.useRef(1);
+  const zoomFrameRef = React.useRef<number | null>(null);
+  const pendingPositionMoveRef = React.useRef<PositionMove | null>(null);
+  const [positionMove, setPositionMove] = React.useState<PositionMove | null>(null);
+  const [fitSlideTarget, setFitSlideTarget] = React.useState<number | null>(null);
+
+  // Book mode slide: horizontal offset of the page strip, and whether it animates there.
+  const [slide, setSlide] = React.useState({ offset: 0, animated: false });
+  const slideOffsetRef = React.useRef(0);
+  const setSlideOffset = React.useCallback((offset: number, animated: boolean) => {
+    slideOffsetRef.current = offset;
+    setSlide((prev) =>
+      prev.offset === offset && prev.animated === animated ? prev : { offset, animated }
+    );
+  }, []);
+
+  const completePositionMove = React.useCallback(
+    (arrived: boolean) => {
+      const move = pendingPositionMoveRef.current;
+      if (!move) return;
+      pendingPositionMoveRef.current = null;
+      if (move.frame != null) cancelAnimationFrame(move.frame);
+      if (move.fitBookSlide) {
+        setSlideOffset(0, false);
+        setFitSlideTarget(null);
+      }
+      move.resolve(arrived);
+    },
+    [setSlideOffset]
+  );
+
+  const cancelPositionMove = React.useCallback(
+    () => completePositionMove(false),
+    [completePositionMove]
+  );
+
+  const cancelZoomFrame = React.useCallback(() => {
+    if (zoomFrameRef.current != null) cancelAnimationFrame(zoomFrameRef.current);
+    zoomFrameRef.current = null;
+  }, []);
 
   // The page the reader is on, shared by both modes so switching mode keeps it. The ref is read
   // by the turn path, so quick turns in a row see the latest page before React re-renders.
   const [currentPage, setCurrentPage] = React.useState(0);
   const currentPageRef = React.useRef(0);
   const lastReportedPageRef = React.useRef(-1);
-  // Book mode slide: horizontal offset of the page strip, and whether it animates there.
-  const [slide, setSlide] = React.useState({ offset: 0, animated: false });
-  const slideOffsetRef = React.useRef(0);
   const turnTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnFrameRef = React.useRef<number | null>(null);
   const pendingTurnRef = React.useRef<number | null>(null);
-  const gestureRef = React.useRef<BookGesture | null>(null);
+  const gestureRef = React.useRef<PageGesture | null>(null);
   const activePointersRef = React.useRef(new Set<number>());
+  const pendingPressRef = React.useRef<PendingPagePress | null>(null);
+  const onPagePressRef = React.useRef(onPagePress);
+
+  const cancelPagePress = React.useCallback(() => {
+    if (pendingPressRef.current) clearTimeout(pendingPressRef.current.timer);
+    pendingPressRef.current = null;
+    if (gestureRef.current) gestureRef.current.reportPress = false;
+  }, []);
+
+  React.useEffect(() => {
+    onPagePressRef.current = onPagePress;
+    if (!onPagePress) cancelPagePress();
+  }, [onPagePress, cancelPagePress]);
+
+  React.useEffect(() => cancelPagePress, [source, displayMode, annotationMode, cancelPagePress]);
 
   const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
   // Continuous mode ignores the view's height, so a height change doesn't re-lay it out.
@@ -601,13 +804,16 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       zoomRef.current = clamped;
       setZoomLevel(clamped);
       // Apply after React re-renders so the CSS zoom is in effect before we set scroll.
-      requestAnimationFrame(() => {
+      cancelZoomFrame();
+      zoomFrameRef.current = requestAnimationFrame(() => {
+        zoomFrameRef.current = null;
         el!.scrollLeft = Math.max(0, nextScrollLeft);
         el!.scrollTop = Math.max(0, nextScrollTop);
       });
     }
 
     function onWheel(e: WheelEvent) {
+      cancelPositionMove();
       if (!e.ctrlKey) return;
       e.preventDefault();
       const rect = el!.getBoundingClientRect();
@@ -624,6 +830,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
 
     function onTouchStart(e: TouchEvent) {
+      cancelPositionMove();
       if (e.touches.length !== 2) return;
       const rect = el!.getBoundingClientRect();
       pinchStart = {
@@ -656,8 +863,9 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      cancelZoomFrame();
     };
-  }, []);
+  }, [cancelPositionMove, cancelZoomFrame]);
 
   // Load the PDF once the view has a size. Page layout is derived from the page sizes, so
   // resizing the view re-lays out the pages without reloading the document, even when it comes
@@ -698,7 +906,6 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         setDoc(loadedDoc);
         setPageSizes(sizes);
         pageContainerRefs.current = new Array(loadedDoc.numPages).fill(null);
-        onLoadComplete?.({ nativeEvent: { pageCount: loadedDoc.numPages } });
       } catch (err) {
         if (!cancelled) {
           onError?.({
@@ -723,8 +930,14 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   React.useEffect(() => {
     const last = laidOutRef.current;
     laidOutRef.current = { doc, width: containerWidth };
-    if (!doc || isBook || last.doc !== doc) return;
-    if (containerWidth <= 0 || containerWidth === last.width) return;
+    if (!doc) return;
+    if (last.doc !== doc) {
+      // The imperative ref can move the document as soon as the host receives this event.
+      // Wait until React has committed the page containers and the ref's new handle.
+      onLoadComplete?.({ nativeEvent: { pageCount: doc.numPages } });
+      return;
+    }
+    if (isBook || containerWidth <= 0 || containerWidth === last.width) return;
     lastReportedPageRef.current = -1;
     onLoadComplete?.({ nativeEvent: { pageCount: doc.numPages } });
   }, [doc, containerWidth, isBook]); // intentionally omit callbacks — only a resize fires these
@@ -741,13 +954,6 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   // Book mode turns
   // -------------------------------------------------------------------------
 
-  const setSlideOffset = React.useCallback((offset: number, animated: boolean) => {
-    slideOffsetRef.current = offset;
-    setSlide((prev) =>
-      prev.offset === offset && prev.animated === animated ? prev : { offset, animated }
-    );
-  }, []);
-
   const clearTurnTimer = React.useCallback(() => {
     if (turnTimerRef.current != null) clearTimeout(turnTimerRef.current);
     turnTimerRef.current = null;
@@ -756,6 +962,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }, []);
 
   const resetZoom = React.useCallback(() => {
+    cancelZoomFrame();
     if (zoomRef.current === 1) return;
     zoomRef.current = 1;
     setZoomLevel(1);
@@ -764,7 +971,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-  }, []);
+  }, [cancelZoomFrame]);
 
   /** Shows `page` straight away, with no slide, and reports it. */
   const showBookPage = React.useCallback(
@@ -808,6 +1015,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
    */
   const turnPage = React.useCallback(
     (direction: TurnDirection) => {
+      cancelPositionMove();
       if (!isBook || pageCount === 0) return;
       finishPendingTurn();
       const wasZoomed = zoomRef.current !== 1;
@@ -838,6 +1046,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       isBook,
       pageCount,
       containerWidth,
+      cancelPositionMove,
       finishPendingTurn,
       resetZoom,
       bounce,
@@ -847,6 +1056,186 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   );
 
   React.useEffect(() => clearTurnTimer, [clearTurnTimer]);
+
+  // A move targets the layout committed by React, including any newly selected book page or zoom.
+  const getPosition = () => {
+    const el = scrollContainerRef.current;
+    if (!el || !doc || loadedSourceRef.current !== source) return null;
+    return readViewPosition(
+      el,
+      pageContainerRefs.current,
+      pageMetas,
+      zoomLevel,
+      isBook ? currentPage : undefined,
+      fitSlideTarget !== null ? slide.offset : 0
+    );
+  };
+
+  function moveToPoint(options: ShowPointOptions, restoreZoom?: number): Promise<boolean> {
+    cancelPositionMove();
+    const { page, point, topInset = 0 } = options;
+    if (
+      !doc ||
+      loadedSourceRef.current !== source ||
+      !Number.isInteger(page) ||
+      !pageMetas[page] ||
+      !Number.isFinite(point.x) ||
+      !Number.isFinite(point.y) ||
+      !Number.isFinite(topInset) ||
+      (restoreZoom !== undefined && (!Number.isFinite(restoreZoom) || restoreZoom <= 0))
+    ) {
+      return Promise.resolve(false);
+    }
+    cancelZoomFrame();
+    return new Promise<boolean>((resolve) => {
+      const targetZoom =
+        restoreZoom === undefined
+          ? zoomRef.current
+          : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, restoreZoom));
+      const fitBookSlide =
+        isBook &&
+        targetZoom === 1 &&
+        options.animated === true &&
+        page !== currentPageRef.current &&
+        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const move = {
+        options: { ...options, point: { ...point } },
+        restoreZoom,
+        resolve,
+        frame: null,
+        fitBookSlide,
+      };
+      pendingPositionMoveRef.current = move;
+      setPositionMove(move);
+      if (restoreZoom !== undefined) {
+        zoomRef.current = targetZoom;
+        setZoomLevel(targetZoom);
+      }
+      if (fitBookSlide) {
+        showBookPage(currentPageRef.current);
+        setFitSlideTarget(page);
+      } else if (isBook) {
+        showBookPage(page);
+      }
+    });
+  }
+
+  React.useImperativeHandle(ref, () => ({
+    showPoint: (options) => moveToPoint(options),
+    getPosition: async () => {
+      cancelPositionMove();
+      return getPosition();
+    },
+    restorePosition: (position, options) =>
+      moveToPoint(
+        { page: position.page, point: position.point, animated: options?.animated },
+        position.zoom
+      ),
+  }));
+
+  // Source, mode, new page commands and unmount interrupt a running move.
+  React.useLayoutEffect(
+    () => cancelPositionMove,
+    [source, isBook, propPage, doc, cancelPositionMove]
+  );
+  // A move may wait for a new layout, but a resize during active animation interrupts it.
+  React.useLayoutEffect(() => {
+    if (pendingPositionMoveRef.current?.frame != null) cancelPositionMove();
+  }, [containerSize, cancelPositionMove]);
+
+  React.useLayoutEffect(() => {
+    const move = pendingPositionMoveRef.current;
+    if (!move || move !== positionMove || move.frame != null) return;
+    const el = scrollContainerRef.current;
+    const { page, point, topInset = 0, animated = false } = move.options;
+    const meta = pageMetas[page];
+    const target = pageContainerRefs.current[page];
+    if (!el || !target || !meta || el.clientWidth === 0 || el.clientHeight === 0) {
+      completePositionMove(false);
+      return;
+    }
+    if (!isCurrentLayout(el, containerSize)) return;
+    if (move.fitBookSlide) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+      const direction = page > currentPageRef.current ? 'next' : 'previous';
+      const distance = slideOffsetFor(direction, containerSize.width);
+      const started = performance.now();
+      const animateSlide = (now: number) => {
+        if (pendingPositionMoveRef.current !== move) return;
+        const fraction = Math.max(0, Math.min(1, (now - started) / TURN_DURATION_MS));
+        if (fraction === 1) {
+          // Commit the destination page before resolving, as with a non-animated move.
+          move.fitBookSlide = false;
+          move.frame = null;
+          setFitSlideTarget(null);
+          showBookPage(page);
+          return;
+        }
+        setSlideOffset(distance * (1 - (1 - fraction) ** 3), false);
+        move.frame = requestAnimationFrame(animateSlide);
+      };
+      move.frame = requestAnimationFrame(animateSlide);
+      return;
+    }
+    const viewRect = el.getBoundingClientRect();
+    const pageRect = target.getBoundingClientRect();
+    const offset = pdfToCanvas(point.x, point.y, meta.scale * zoomLevel, meta.pdfHeight);
+    const x = pageRect.left - viewRect.left - el.clientLeft + offset.x;
+    const y = pageRect.top - viewRect.top - el.clientTop + offset.y;
+    const startLeft = el.scrollLeft;
+    const startTop = el.scrollTop;
+    // showPoint pans sideways just enough to expose the point; restoring always aligns it to the left.
+    const deltaX = move.restoreZoom !== undefined ? x : x < 0 ? x : Math.max(0, x - el.clientWidth);
+    const fitBook = isBook && zoomLevel === 1;
+    const endLeft = fitBook ? 0 : clampScroll(startLeft + deltaX, el.scrollWidth, el.clientWidth);
+    const endTop = fitBook
+      ? 0
+      : clampScroll(startTop + y - topInset, el.scrollHeight, el.clientHeight);
+
+    const finish = () => {
+      el.scrollLeft = endLeft;
+      el.scrollTop = endTop;
+      completePositionMove(true);
+      if (!isBook) {
+        const landed = readViewPosition(el, pageContainerRefs.current, pageMetas, zoomLevel);
+        if (landed) reportPage(landed.page);
+      }
+    };
+    if (
+      !animated ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      (startLeft === endLeft && startTop === endTop)
+    ) {
+      finish();
+      return;
+    }
+    const started = performance.now();
+    const animate = (now: number) => {
+      if (pendingPositionMoveRef.current !== move) return;
+      const fraction = Math.max(0, Math.min(1, (now - started) / TURN_DURATION_MS));
+      if (fraction === 1) {
+        finish();
+        return;
+      }
+      const eased = 1 - (1 - fraction) ** 3;
+      el.scrollLeft = startLeft + eased * (endLeft - startLeft);
+      el.scrollTop = startTop + eased * (endTop - startTop);
+      move.frame = requestAnimationFrame(animate);
+    };
+    move.frame = requestAnimationFrame(animate);
+  }, [
+    positionMove,
+    currentPage,
+    pageMetas,
+    zoomLevel,
+    isBook,
+    containerSize,
+    reportPage,
+    completePositionMove,
+    showBookPage,
+    setSlideOffset,
+  ]);
 
   // Hardware keys and page-turner pedals turn the page in book mode.
   React.useEffect(() => {
@@ -891,7 +1280,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
 
   // Go to propPage
   React.useEffect(() => {
-    if (propPage == null || !doc) return;
+    // A precise move issued from onLoadComplete takes precedence over the initial page.
+    if (propPage == null || !doc || pendingPositionMoveRef.current) return;
     if (isBook) {
       if (propPage < 0 || propPage >= pageSizes.length) return;
       // `page` is a one-shot command, so acting on it here is the event, not derived state.
@@ -932,10 +1322,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }, [isBook, doc, pageMetas, reportPage]);
 
   // -------------------------------------------------------------------------
-  // Book mode gestures: swipes and edge taps
+  // Pointer gestures: page presses, book swipes and edge taps
   // -------------------------------------------------------------------------
 
-  function cancelBookGesture() {
+  function cancelPointerGesture() {
+    if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
     const gesture = gestureRef.current;
     gestureRef.current = null;
     if (gesture?.kind === 'turn' && slideOffsetRef.current !== 0 && turnTimerRef.current == null) {
@@ -943,17 +1334,25 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
   }
 
-  function handleBookPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (!isBook && !onPagePress) return;
     activePointersRef.current.add(e.pointerId);
     if (activePointersRef.current.size > 1) {
       // A second finger means a pinch, never a turn.
-      cancelBookGesture();
+      cancelPointerGesture();
       return;
     }
     if (e.button !== 0 || annotationMode !== 'none') return;
-    const kind = canGestureTurn(annotationMode, zoomRef.current) ? 'turn' : 'pan';
+    const kind = !isBook
+      ? 'press'
+      : canGestureTurn(annotationMode, zoomRef.current)
+        ? 'turn'
+        : 'pan';
     if (kind === 'turn') finishPendingTurn();
+    if (onPagePress && e.isPrimary) checkSecondTap(e);
     gestureRef.current = {
+      startedAt: e.timeStamp,
+      reportPress: !!onPagePress && e.isPrimary,
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
@@ -962,6 +1361,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       moved: false,
       samples: [{ x: e.clientX, t: e.timeStamp }],
     };
+    if (!isBook) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -969,19 +1369,22 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
   }
 
-  function handleBookPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const gesture = gestureRef.current;
     if (!gesture) return;
     const dx = e.clientX - gesture.startX;
     const dy = e.clientY - gesture.startY;
-    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) gesture.moved = true;
+    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) {
+      gesture.moved = true;
+      if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
+    }
     if (gesture.kind === 'pan') {
       const el = scrollContainerRef.current;
       if (el) {
         el.scrollLeft -= e.clientX - gesture.lastX;
         el.scrollTop -= e.clientY - gesture.lastY;
       }
-    } else if (gesture.moved) {
+    } else if (gesture.kind === 'turn' && gesture.moved) {
       // Past either end the page follows the finger only part of the way.
       const blocked = resolveTurn(currentPageRef.current, dx < 0 ? 'next' : 'previous', pageCount);
       setSlideOffset(blocked == null ? dx * EDGE_RESISTANCE : dx, false);
@@ -992,28 +1395,119 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     if (gesture.samples.length > 20) gesture.samples.shift();
   }
 
-  function handleBookPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+  function reportPagePress(e: React.PointerEvent<HTMLDivElement>, gesture: PageGesture) {
+    if (!onPagePress || !gesture.reportPress || annotationMode !== 'none') return false;
+    if (e.timeStamp - gesture.startedAt >= MAX_PRESS_DURATION_MS) return false;
+    if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX)
+      return false;
+    const pages = isBook ? [currentPageRef.current] : pageMetas.keys();
+    for (const page of pages) {
+      const rect = pageContainerRefs.current[page]?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (
+        !containsPoint(rect, e.clientX, e.clientY) ||
+        !containsPoint(rect, gesture.startX, gesture.startY)
+      )
+        continue;
+      const meta = pageMetas[page]!;
+      // DOM measurements include zoom and scrolling, while PDF.js supplies visible page dimensions
+      // after rotation and cropping. Normalize the tap to that displayed rectangle.
+      const point = {
+        x: ((e.clientX - rect.left) * meta.pdfWidth) / rect.width,
+        y: ((rect.bottom - e.clientY) * meta.pdfHeight) / rect.height,
+      };
+      queuePagePress(page, point, e);
+      return true;
+    }
+    return false;
+  }
+
+  function flushPendingPagePress() {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingPressRef.current = null;
+    onPagePressRef.current?.({ nativeEvent: { page: pending.page, point: pending.point } });
+  }
+
+  // A second touch must begin within the double-tap interval. Hold the first report until
+  // that touch becomes a tap, drag or long press, even if its release falls after the interval.
+  function checkSecondTap(e: React.PointerEvent<HTMLDivElement>) {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    const rect = pageContainerRefs.current[pending.page]?.getBoundingClientRect();
+    if (
+      (!isBook || currentPageRef.current === pending.page) &&
+      rect &&
+      containsPoint(rect, e.clientX, e.clientY) &&
+      e.timeStamp - pending.timeStamp <= DOUBLE_TAP_INTERVAL_MS &&
+      Math.hypot(e.clientX - pending.clientX, e.clientY - pending.clientY) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      clearTimeout(pending.timer);
+      pending.waitingForSecondUp = true;
+      pending.timer = setTimeout(flushPendingPagePress, MAX_PRESS_DURATION_MS);
+    } else {
+      flushPendingPagePress();
+    }
+  }
+
+  // Delay reporting a press until we know it wasn't the first half of a double-tap. This
+  // observes the gesture without delaying book-mode turns or affecting scrolling and zoom.
+  function queuePagePress(
+    page: number,
+    point: AnnotationPoint,
+    e: React.PointerEvent<HTMLDivElement>
+  ) {
+    const pending = pendingPressRef.current;
+    if (pending?.waitingForSecondUp && pending.page === page) {
+      clearTimeout(pending.timer);
+      pendingPressRef.current = null;
+      return;
+    }
+    flushPendingPagePress();
+    pendingPressRef.current = {
+      page,
+      point,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      timeStamp: e.timeStamp,
+      waitingForSecondUp: false,
+      timer: setTimeout(flushPendingPagePress, DOUBLE_TAP_INTERVAL_MS),
+    };
+  }
+
+  function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
     activePointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
     gestureRef.current = null;
-    if (!gesture || gesture.kind === 'pan') return;
+    if (!gesture) return;
     const dx = e.clientX - gesture.startX;
     const dy = e.clientY - gesture.startY;
     if (!gesture.moved) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const direction = classifyTap(e.clientX - rect.left, containerWidth);
-      if (direction) turnPage(direction);
+      if (gesture.kind === 'turn' && edgeTapsTurnPages) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const direction = classifyTap(e.clientX - rect.left, containerWidth);
+        if (direction) {
+          if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
+          turnPage(direction);
+          return;
+        }
+      }
+      if (!reportPagePress(e, gesture) && pendingPressRef.current?.waitingForSecondUp) {
+        flushPendingPagePress();
+      }
       return;
     }
+    if (gesture.kind !== 'turn') return;
     gesture.samples.push({ x: e.clientX, t: e.timeStamp });
     const direction = classifySwipe(dx, dy, containerWidth, releaseVelocityX(gesture.samples));
     if (direction) turnPage(direction);
     else if (slideOffsetRef.current !== 0) setSlideOffset(0, true);
   }
 
-  function handleBookPointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerCancel(e: React.PointerEvent<HTMLDivElement>) {
     activePointersRef.current.delete(e.pointerId);
-    cancelBookGesture();
+    cancelPointerGesture();
   }
 
   const handleAnnotationAdded = React.useCallback(
@@ -1097,6 +1591,10 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
 
   const pageViewProps = {
     annotations,
+    readOnlyAnnotations,
+    readOnlyAnnotationsOpacity: Number.isNaN(readOnlyAnnotationsOpacity)
+      ? 1
+      : Math.max(0, Math.min(1, readOnlyAnnotationsOpacity)),
     annotationMode,
     annotationColor,
     annotationLineWidth,
@@ -1122,7 +1620,13 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     alignItems: 'center',
     justifyContent: 'center',
   };
-  const bookSlots = zoomed ? [currentPage] : [currentPage - 1, currentPage, currentPage + 1];
+  const bookSlots = zoomed
+    ? [currentPage]
+    : [
+        fitSlideTarget !== null && fitSlideTarget < currentPage ? fitSlideTarget : currentPage - 1,
+        currentPage,
+        fitSlideTarget !== null && fitSlideTarget > currentPage ? fitSlideTarget : currentPage + 1,
+      ];
 
   // The root element stays the same across modes, so the size and zoom listeners stay attached.
   return (
@@ -1138,10 +1642,12 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
           : { overflowY: 'scroll', overflowX: 'auto' }),
         ...styleObj,
       }}
-      onPointerDown={isBook ? handleBookPointerDown : undefined}
-      onPointerMove={isBook ? handleBookPointerMove : undefined}
-      onPointerUp={isBook ? handleBookPointerUp : undefined}
-      onPointerCancel={isBook ? handleBookPointerCancel : undefined}
+      onPointerDownCapture={cancelPositionMove}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onPointerLeave={!isBook ? handlePointerCancel : undefined}
     >
       <div style={{ zoom: zoomLevel }}>
         {isBook ? (

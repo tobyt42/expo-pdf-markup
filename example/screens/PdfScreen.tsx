@@ -1,9 +1,12 @@
 import { ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
 import type {
   AnnotationMode,
+  AnnotationPoint,
   DisplayMode,
+  ExpoPdfMarkupViewRef,
   StampDefinition,
   TextInputRequest,
+  ViewPosition,
 } from '@tobyt/expo-pdf-markup';
 import { useRef, useState } from 'react';
 import {
@@ -56,6 +59,12 @@ type Props = {
   documentId: string;
   onDocumentChange: (id: string) => void;
   annotations: string;
+  readOnlyAnnotations: string;
+  readOnlyAnnotationsOpacity: number;
+  hasReadOnlyAnnotations: boolean;
+  onToggleReadOnlySample: () => void;
+  onSwapAnnotationLayers: () => void;
+  onToggleReadOnlyOpacity: () => void;
   annotationMode: AnnotationMode;
   annotationColor: string;
   onAnnotationsChanged: (annotations: string) => void;
@@ -72,6 +81,12 @@ export default function PdfScreen({
   documentId,
   onDocumentChange,
   annotations,
+  readOnlyAnnotations,
+  readOnlyAnnotationsOpacity,
+  hasReadOnlyAnnotations,
+  onToggleReadOnlySample,
+  onSwapAnnotationLayers,
+  onToggleReadOnlyOpacity,
   annotationMode,
   annotationColor,
   onAnnotationsChanged,
@@ -89,9 +104,34 @@ export default function PdfScreen({
 
   const [displayMode, setDisplayMode] = useState<DisplayMode>('continuous');
   const [pageReadout, setPageReadout] = useState<PageReadout | null>(null);
+  const [edgeTapsTurnPages, setEdgeTapsTurnPages] = useState(true);
+  const [pagePress, setPagePress] = useState<{ page: number; point: AnnotationPoint } | null>(null);
+
+  const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
+  const [previousPosition, setPreviousPosition] = useState<ViewPosition | null>(null);
+
+  const jumpToPoint = async () => {
+    const view = pdfRef.current;
+    if (!view || !pageReadout) return;
+    const previous = await view.getPosition();
+    const moved = await view.showPoint({
+      page: Math.min(1, pageReadout.pageCount - 1),
+      point: { x: 100, y: 300 },
+      topInset: 24,
+    });
+    if (moved) setPreviousPosition(previous);
+  };
+
+  const returnToPosition = async () => {
+    if (previousPosition && (await pdfRef.current?.restorePosition(previousPosition))) {
+      setPreviousPosition(null);
+    }
+  };
 
   const changeDocument = (id: string) => {
     setPageReadout(null);
+    setPagePress(null);
+    setPreviousPosition(null);
     onDocumentChange(id);
   };
 
@@ -124,10 +164,15 @@ export default function PdfScreen({
         <Text style={styles.loading}>Loading PDF...</Text>
       ) : (
         <ExpoPdfMarkupView
+          ref={pdfRef}
           source={pdfPath}
           displayMode={displayMode}
+          edgeTapsTurnPages={edgeTapsTurnPages}
+          onPagePress={({ nativeEvent }) => setPagePress(nativeEvent)}
           style={styles.pdf}
           annotations={annotations}
+          readOnlyAnnotations={readOnlyAnnotations}
+          readOnlyAnnotationsOpacity={readOnlyAnnotationsOpacity}
           annotationMode={annotationMode}
           annotationColor={annotationColor}
           annotationLineWidth={3}
@@ -174,6 +219,40 @@ export default function PdfScreen({
               : 'No onPageChanged yet'}
           </Text>
         </View>
+
+        <View style={[styles.toolbarRow, styles.displayRow]}>
+          <Text style={styles.buttonText}>Edge taps turn pages</Text>
+          <Switch value={edgeTapsTurnPages} onValueChange={setEdgeTapsTurnPages} />
+        </View>
+        <Text style={styles.readout} testID="page-press-readout">
+          {pagePress
+            ? `Tapped page ${pagePress.page + 1} at (${pagePress.point.x.toFixed(1)}, ${pagePress.point.y.toFixed(1)})`
+            : 'Tap a page in View mode'}
+        </Text>
+        <View style={styles.toolbarRow}>
+          <Pressable style={styles.button} disabled={!pageReadout} onPress={jumpToPoint}>
+            <Text style={styles.buttonText}>Jump to point</Text>
+          </Pressable>
+          <Pressable style={styles.button} disabled={!previousPosition} onPress={returnToPosition}>
+            <Text style={styles.buttonText}>Back to position</Text>
+          </Pressable>
+        </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
+          <Pressable style={styles.button} onPress={onToggleReadOnlySample}>
+            <Text style={styles.buttonText}>
+              {hasReadOnlyAnnotations ? 'Clear read-only' : 'Show read-only sample'}
+            </Text>
+          </Pressable>
+          <Pressable style={styles.button} onPress={onSwapAnnotationLayers}>
+            <Text style={styles.buttonText}>Swap layers</Text>
+          </Pressable>
+          <Pressable style={styles.button} onPress={onToggleReadOnlyOpacity}>
+            <Text style={styles.buttonText}>
+              Read-only {Math.round(readOnlyAnnotationsOpacity * 100)}%
+            </Text>
+          </Pressable>
+        </ScrollView>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
           {MODES.map(({ label, mode }) => (

@@ -57,6 +57,7 @@ extension ExpoPdfMarkupView {
     page.removeAnnotation(annotation)
     page.addAnnotation(preview)
     movingPreviewAnnotation = preview
+    refreshReadOnlyOverlayPreviews()
     updateEditingOverlay()
   }
 
@@ -82,6 +83,7 @@ extension ExpoPdfMarkupView {
     page.addAnnotation(replacement)
     movingPreviewAnnotation = replacement
     movingPreviewModel = translatedModel
+    refreshReadOnlyOverlayPreviews()
     updateEditingOverlay()
   }
 
@@ -104,6 +106,7 @@ extension ExpoPdfMarkupView {
 
     let didChange = commit && finalModel != originalModel
     clearMoveState()
+    refreshReadOnlyOverlayPreviews()
     updateEditingOverlay()
 
     if didChange {

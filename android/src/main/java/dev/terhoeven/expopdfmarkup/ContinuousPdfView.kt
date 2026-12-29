@@ -11,6 +11,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
+import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -40,6 +42,8 @@ class ContinuousPdfView(context: Context) : View(context) {
     /** Book mode lays pages out one at a time. Set before [loadPages]. */
     var isBookMode = false
 
+    var edgeTapsTurnPages = true
+
     /** The page in view: the one shown in book mode, the one at mid-height in continuous. */
     val currentPage: Int get() = getVisiblePage()
 
@@ -52,6 +56,10 @@ class ContinuousPdfView(context: Context) : View(context) {
     /** The page drawn beside the shown page while dragging or sliding, or -1. */
     private var slideNeighbour = -1
     private var slideAnimator: ValueAnimator? = null
+
+    /** Exact-position animations use the same rendered pages and pan/zoom as gestures. */
+    private var positionAnimator: ValueAnimator? = null
+    private var positionSlideTarget: ViewportTransform? = null
     private var bookSwipeAction = BookTurnPolicy.SwipeAction.PAN
     private var bookSwipeDownX = 0f
     private var isBookSwiping = false
@@ -79,21 +87,28 @@ class ContinuousPdfView(context: Context) : View(context) {
     private val scroller = OverScroller(context)
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
     private val gestureDetector = GestureDetector(context, GestureListener())
+    private val pagePressTracker = PagePressTracker()
+    var onPagePressListener: ((page: Int, point: AnnotationPoint) -> Unit)? = null
 
     var onPageChangeListener: (
         (page: Int, pageCount: Int, pageWidth: Int, pageHeight: Int) -> Unit
     )? = null
 
     // Annotation state
-    var annotations: List<AnnotationModel> = emptyList()
-        set(value) {
-            field = value
-            invalidate()
-        }
+    private val layers =
+        AnnotationLayers({ onAnnotationsChangedListener?.invoke(it) }, { invalidate() })
+    var inkPointFormat: InkPointFormat by layers::inkPointFormat
+
+    fun loadAnnotations(json: String?) = layers.loadEditable(json)
+
+    fun loadReadOnlyAnnotations(json: String?) = layers.loadReadOnly(json)
+
+    fun setReadOnlyAnnotationsOpacity(value: Double?) = layers.setReadOnlyOpacity(value)
     var annotationMode: String = "none"
         set(value) {
             if (field == value) return
             field = value
+            pagePressTracker.cancel()
             if (value != "ink") {
                 isDrawingInk = false
                 currentInkPoints.clear()
@@ -105,7 +120,7 @@ class ContinuousPdfView(context: Context) : View(context) {
                 dragCurrentPoint = null
             }
             if (value != "move") {
-                clearMovePreview()
+                layers.cancelMove()
             }
             invalidate()
         }
@@ -114,7 +129,7 @@ class ContinuousPdfView(context: Context) : View(context) {
     var annotationFontFamily: String? = null
     var stampText: String? = null
     var stampSize: Float = 48f
-    var onAnnotationsChangedListener: (() -> Unit)? = null
+    var onAnnotationsChangedListener: ((String) -> Unit)? = null
 
     // Ink drawing state
     private var currentInkPoints = mutableListOf<AnnotationPoint>()
@@ -125,11 +140,6 @@ class ContinuousPdfView(context: Context) : View(context) {
     private var dragStartPoint: AnnotationPoint? = null
     private var dragCurrentPoint: AnnotationPoint? = null
     private var isDragging = false
-
-    // Move mode state
-    private var movingAnnotation: AnnotationModel? = null
-    private var movingPreviewAnnotation: AnnotationModel? = null
-    private var moveStartPdfPoint: AnnotationPoint? = null
 
     // Text mode callback
     var onTextInputRequested: (
@@ -220,20 +230,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (pageBitmaps.isEmpty()) return
 
-        val renderedAnnotations =
-            if (movingAnnotation != null && movingPreviewAnnotation != null) {
-                annotations.map { annotation ->
-                    if (annotation.id ==
-                        movingAnnotation!!.id
-                    ) {
-                        movingPreviewAnnotation!!
-                    } else {
-                        annotation
-                    }
-                }
-            } else {
-                annotations
-            }
+        val renderedAnnotations = layers.renderedEditable
 
         if (isBookMode) {
             drawBookPages(canvas, renderedAnnotations)
@@ -300,6 +297,16 @@ class ContinuousPdfView(context: Context) : View(context) {
         canvas.drawBitmap(pageBitmaps[i], 0f, pageYOffsets[i], null)
         AnnotationRenderer.drawAnnotations(
             canvas,
+            layers.readOnly,
+            i,
+            pageYOffsets[i],
+            renderScales[i],
+            pageHeights[i],
+            context,
+            opacity = layers.readOnlyOpacity
+        )
+        AnnotationRenderer.drawAnnotations(
+            canvas,
             renderedAnnotations,
             i,
             pageYOffsets[i],
@@ -337,6 +344,10 @@ class ContinuousPdfView(context: Context) : View(context) {
             val side = if (slideNeighbour > shown) 1f else -1f
             canvas.save()
             canvas.translate(slideOffset + side * width, 0f)
+            positionSlideTarget?.let { target ->
+                canvas.translate(-target.panX, -target.panY)
+                canvas.scale(target.zoom, target.zoom)
+            }
             drawPage(canvas, slideNeighbour, renderedAnnotations)
             canvas.restore()
         }
@@ -350,10 +361,16 @@ class ContinuousPdfView(context: Context) : View(context) {
             parent?.requestDisallowInterceptTouchEvent(it)
         }
 
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelPositionMove()
+
         // A new touch in book mode lands any slide still running, so markup
         // and taps always act on the page that is fully in view.
         if (isBookMode && event.actionMasked == MotionEvent.ACTION_DOWN) {
             slideAnimator?.end()
+        }
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pagePressTracker.cancel()
         }
 
         // Always let scale detector handle pinch zoom
@@ -361,6 +378,7 @@ class ContinuousPdfView(context: Context) : View(context) {
 
         // If scaling with two fingers, don't process as annotation gesture
         if (scaleDetector.isInProgress) {
+            pagePressTracker.cancel()
             if (isBookSwiping) settleBookSwipe()
             return true
         }
@@ -434,13 +452,15 @@ class ContinuousPdfView(context: Context) : View(context) {
      * discarded rather than committed.
      */
     fun cancelActiveGestures() {
+        pagePressTracker.cancel()
+        cancelPositionMove()
         isDrawingInk = false
         currentInkPoints.clear()
         inkScreenPath.reset()
         isDragging = false
         dragStartPoint = null
         dragCurrentPoint = null
-        clearMovePreview()
+        layers.cancelMove()
         scroller.forceFinished(true)
         slideAnimator?.end()
         isBookSwiping = false
@@ -470,6 +490,7 @@ class ContinuousPdfView(context: Context) : View(context) {
      * Returns false when nothing could turn (not book mode, nothing loaded).
      */
     fun turnPage(direction: BookTurnPolicy.Direction): Boolean {
+        cancelPositionMove()
         if (!isBookMode || pageBitmaps.isEmpty()) return false
         // Land a slide still running first, so rapid turns each count.
         val wasSliding = slideAnimator != null
@@ -511,7 +532,8 @@ class ContinuousPdfView(context: Context) : View(context) {
             currentScale,
             e.x,
             width.toFloat(),
-            density
+            density,
+            edgeTapsTurnPages
         )
 
     private fun resetToFit() {
@@ -628,10 +650,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             if (pageIndex == -1) pageIndex = pi
             if (pi != pageIndex || pi < 0) continue
 
-            val localY = contentY - pageYOffsets[pi]
-            val pdfX = (contentX - pageXOffsets[pi]) / renderScales[pi]
-            val pdfY = pageHeights[pi] - (localY / renderScales[pi])
-            pdfPoints.add(AnnotationPoint(pdfX, pdfY))
+            pdfPoints.add(pagePositionLayout(pi).pdfPoint(contentX, contentY))
         }
 
         if (pdfPoints.isEmpty() || pageIndex < 0) return
@@ -645,8 +664,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             paths = listOf(pdfPoints),
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Highlight/Underline drag mode ---
@@ -691,22 +709,14 @@ class ContinuousPdfView(context: Context) : View(context) {
         val pageIndex = pageIndexAtContentY(startCY)
         if (pageIndex < 0) return
 
-        val rs = renderScales[pageIndex]
-        val ph = pageHeights[pageIndex]
-        val localStartY = startCY - pageYOffsets[pageIndex]
-        val localEndY = endCY - pageYOffsets[pageIndex]
+        val layout = pagePositionLayout(pageIndex)
+        val pdfStart = layout.pdfPoint(startCX, startCY)
+        val pdfEnd = layout.pdfPoint(endCX, endCY)
 
-        // Convert to PDF coordinates
-        val pageX = pageXOffsets[pageIndex]
-        val pdfX1 = (startCX - pageX) / rs
-        val pdfY1 = ph - (localStartY / rs)
-        val pdfX2 = (endCX - pageX) / rs
-        val pdfY2 = ph - (localEndY / rs)
-
-        val left = minOf(pdfX1, pdfX2)
-        val right = maxOf(pdfX1, pdfX2)
-        val bottom = minOf(pdfY1, pdfY2)
-        val top = maxOf(pdfY1, pdfY2)
+        val left = minOf(pdfStart.x, pdfEnd.x)
+        val right = maxOf(pdfStart.x, pdfEnd.x)
+        val bottom = minOf(pdfStart.y, pdfEnd.y)
+        val top = maxOf(pdfStart.y, pdfEnd.y)
         val w = right - left
         val h = top - bottom
 
@@ -721,65 +731,34 @@ class ContinuousPdfView(context: Context) : View(context) {
             bounds = AnnotationBounds(left, bottom, w, h),
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Eraser mode ---
 
     private fun handleEraserTap(event: MotionEvent) {
         val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
-        val hit = AnnotationHitTester.hitTest(pdfTouch.point, annotations, pdfTouch.pageIndex)
-        if (hit != null) {
-            annotations = annotations.filter { it.id != hit.id }
-            onAnnotationsChangedListener?.invoke()
-        }
+        layers.eraseAt(pdfTouch.point, pdfTouch.pageIndex)
     }
 
     private fun handleMoveTouch(event: MotionEvent) {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
-                val hit = AnnotationHitTester.hitTest(
-                    pdfTouch.point,
-                    annotations,
-                    pdfTouch.pageIndex
-                )
-                if (hit != null) {
-                    movingAnnotation = hit
-                    movingPreviewAnnotation = hit
-                    moveStartPdfPoint = pdfTouch.point
-                    invalidate()
-                }
+                layers.beginMove(pdfTouch.point, pdfTouch.pageIndex)
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val annotation = movingAnnotation ?: return
-                val startPoint = moveStartPdfPoint ?: return
-                val pdfTouch = screenToPdfPoint(event.x, event.y, annotation.page) ?: return
-                val delta = AnnotationGeometry.clampTranslation(
-                    annotation,
-                    pdfTouch.point.x - startPoint.x,
-                    pdfTouch.point.y - startPoint.y,
-                    pageWidths[annotation.page].toFloat(),
-                    pageHeights[annotation.page].toFloat()
+                val page = layers.movingPage ?: return
+                val pdfTouch = screenToPdfPoint(event.x, event.y, page) ?: return
+                layers.previewMove(
+                    pdfTouch.point,
+                    pageWidths[page].toFloat(),
+                    pageHeights[page].toFloat()
                 )
-                movingPreviewAnnotation = AnnotationGeometry.translate(annotation, delta.x, delta.y)
-                invalidate()
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val annotation = movingAnnotation
-                val preview = movingPreviewAnnotation
-                if (annotation != null && preview != null && preview != annotation) {
-                    annotations = annotations.map { existing ->
-                        if (existing.id == annotation.id) preview else existing
-                    }
-                    onAnnotationsChangedListener?.invoke()
-                }
-                clearMovePreview()
-                invalidate()
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> layers.finishMove()
         }
     }
 
@@ -788,24 +767,19 @@ class ContinuousPdfView(context: Context) : View(context) {
     private fun handleTextTap(event: MotionEvent) {
         val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
         val point = pdfTouch.point
-        val hit = AnnotationHitTester.hitTest(point, annotations, pdfTouch.pageIndex)
-        val annotation = if (hit?.type == "text" || hit?.type == "freeText") hit else null
+        val annotation = layers.textTarget(point, pdfTouch.pageIndex)
         onTextInputRequested?.invoke(pdfTouch.pageIndex, point, annotation)
     }
 
     fun addTextAnnotation(page: Int, point: AnnotationPoint, text: String) {
         val annotation = buildTextAnnotation(text = text, page = page, point = point)
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     fun updateTextAnnotation(annotationId: String, text: String) {
-        val existing = annotations.find { it.id == annotationId } ?: return
-        val updated = buildTextAnnotation(text = text, page = existing.page, existing = existing)
-        annotations = annotations.map { annotation ->
-            if (annotation.id == annotationId) updated else annotation
+        layers.updateText(annotationId) { existing ->
+            buildTextAnnotation(text = text, page = existing.page, existing = existing)
         }
-        onAnnotationsChangedListener?.invoke()
     }
 
     private fun buildTextAnnotation(
@@ -875,8 +849,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             text = text,
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Helpers ---
@@ -892,26 +865,26 @@ class ContinuousPdfView(context: Context) : View(context) {
 
     private data class PdfTouchPoint(val pageIndex: Int, val point: AnnotationPoint)
 
-    private fun clearMovePreview() {
-        movingAnnotation = null
-        movingPreviewAnnotation = null
-        moveStartPdfPoint = null
-    }
-
     private fun screenToPdfPoint(
         screenX: Float,
         screenY: Float,
-        forcedPageIndex: Int? = null
+        forcedPageIndex: Int? = null,
+        requireWithinPage: Boolean = false
     ): PdfTouchPoint? {
         val contentX = (screenX + panX) / currentScale
         val contentY = (screenY + panY) / currentScale
         val pageIndex = forcedPageIndex ?: pageIndexAtContentY(contentY)
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return null
 
+        val localX = contentX - pageXOffsets[pageIndex]
         val localY = contentY - pageYOffsets[pageIndex]
-        val pdfX = (contentX - pageXOffsets[pageIndex]) / renderScales[pageIndex]
-        val pdfY = pageHeights[pageIndex] - (localY / renderScales[pageIndex])
-        return PdfTouchPoint(pageIndex, AnnotationPoint(pdfX, pdfY))
+        if (requireWithinPage) {
+            val bitmap = pageBitmaps[pageIndex]
+            if (localX < 0f || localX > bitmap.width || localY < 0f || localY > bitmap.height) {
+                return null
+            }
+        }
+        return PdfTouchPoint(pageIndex, pagePositionLayout(pageIndex).pdfPoint(contentX, contentY))
     }
 
     override fun computeScroll() {
@@ -925,10 +898,181 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     private fun constrainPan() {
-        val maxX = maxOf(0f, contentWidth * currentScale - width)
-        val maxY = maxOf(0f, totalHeight * currentScale - height)
-        panX = panX.coerceIn(0f, maxX)
-        panY = panY.coerceIn(0f, maxY)
+        panX = clampPan(panX, contentWidth, currentScale, width.toFloat())
+        panY = clampPan(panY, totalHeight, currentScale, height.toFloat())
+    }
+
+    private fun pagePositionLayout(page: Int) = PagePositionLayout(
+        pageXOffsets[page],
+        pageYOffsets[page],
+        pageHeights[page].toFloat(),
+        renderScales[page]
+    )
+
+    private fun positionLayout() = ViewPositionLayout(
+        width.toFloat(),
+        height.toFloat(),
+        contentWidth,
+        totalHeight,
+        pageYOffsets.indices.map(::pagePositionLayout)
+    )
+
+    private fun currentTransform() = ViewportTransform(panX, panY, currentScale)
+
+    private fun applyTransform(transform: ViewportTransform) {
+        currentScale = transform.zoom
+        panX = transform.panX
+        panY = transform.panY
+    }
+
+    /** The top-left of the viewport, including the margin or gap if applicable. */
+    internal fun getPosition(): ViewPosition? {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0) return null
+        return positionLayout().getPosition(
+            currentTransform().copy(panX = panX - slideOffset),
+            bookPage = if (isBookMode) bookPager.currentPage else null
+        )
+    }
+
+    internal fun showPoint(
+        page: Int,
+        point: AnnotationPoint,
+        topInset: Float,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0 || !point.x.isFinite() || !point.y.isFinite() ||
+            !topInset.isFinite()
+        ) {
+            onComplete(false)
+            return
+        }
+        // View coordinates from JavaScript are density-independent points.
+        val target = positionLayout().showPoint(page, point, topInset * density, currentTransform())
+        moveToPosition(page, target, animated, onComplete)
+    }
+
+    internal fun restorePosition(
+        position: ViewPosition,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0 || !position.zoom.isFinite() || position.zoom <= 0f ||
+            !position.point.x.isFinite() || !position.point.y.isFinite()
+        ) {
+            onComplete(false)
+            return
+        }
+        val target = positionLayout().restorePosition(position, minScale..maxScale)
+        moveToPosition(position.page, target, animated, onComplete)
+    }
+
+    private fun cancelPositionMove() {
+        positionAnimator?.cancel()
+    }
+
+    private fun clearBookSlide() {
+        slideAnimator?.removeAllListeners()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        isBookSwiping = false
+        slideOffset = 0f
+        slideNeighbour = -1
+    }
+
+    private fun animationsEnabled(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ValueAnimator.areAnimatorsEnabled()
+    } else {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) !=
+            0f
+    }
+
+    private fun moveToPosition(
+        page: Int,
+        target: ViewportTransform?,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        if (target == null || !target.panX.isFinite() || !target.panY.isFinite()) {
+            onComplete(false)
+            return
+        }
+        scroller.forceFinished(true)
+        if (isBookMode) {
+            clearBookSlide()
+            bookPager.jumpTo(bookPager.currentPage)
+        }
+
+        val start = currentTransform()
+        val changingBookPage = isBookMode && page != bookPager.currentPage
+        fun land() {
+            applyTransform(target)
+            constrainPan()
+            if (isBookMode) bookPager.jumpTo(page)
+            invalidate()
+            notifyPageChange()
+        }
+        if (!animated || !animationsEnabled() || (!changingBookPage && start == target)) {
+            land()
+            onComplete(true)
+            return
+        }
+
+        val slideDistance = if (changingBookPage) {
+            slideNeighbour = page
+            positionSlideTarget = target
+            if (page > bookPager.currentPage) -width.toFloat() else width.toFloat()
+        } else {
+            0f
+        }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SLIDE_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val fraction = it.animatedValue as Float
+                if (changingBookPage) {
+                    slideOffset = fraction * slideDistance
+                } else {
+                    applyTransform(
+                        ViewportTransform(
+                            start.panX + (target.panX - start.panX) * fraction,
+                            start.panY + (target.panY - start.panY) * fraction,
+                            start.zoom + (target.zoom - start.zoom) * fraction
+                        )
+                    )
+                    constrainPan()
+                    notifyPageChange()
+                }
+                invalidate()
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var cancelled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                positionAnimator = null
+                if (changingBookPage) {
+                    positionSlideTarget = null
+                    slideNeighbour = -1
+                    slideOffset = 0f
+                }
+                if (!cancelled) land() else invalidate()
+                onComplete(!cancelled)
+            }
+        })
+        positionAnimator = animator
+        animator.start()
     }
 
     private fun getVisiblePage(): Int {
@@ -941,15 +1085,11 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     fun scrollToPage(pageIndex: Int) {
+        cancelPositionMove()
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return
         if (isBookMode) {
             // The page prop jumps straight there, at fit, with no slide.
-            slideAnimator?.removeAllListeners()
-            slideAnimator?.cancel()
-            slideAnimator = null
-            isBookSwiping = false
-            slideOffset = 0f
-            slideNeighbour = -1
+            clearBookSlide()
             resetToFit()
             bookPager.jumpTo(pageIndex) // reports through notifyPageChange
             invalidate()
@@ -972,16 +1112,14 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     fun recycle() {
+        pagePressTracker.cancel()
+        cancelPositionMove()
+        scroller.forceFinished(true)
         pageBitmaps.forEach { it.recycle() }
         pageBitmaps.clear()
         pageXOffsets.clear()
         pageYOffsets.clear()
-        slideAnimator?.removeAllListeners()
-        slideAnimator?.cancel()
-        slideAnimator = null
-        isBookSwiping = false
-        slideOffset = 0f
-        slideNeighbour = -1
+        clearBookSlide()
         pageWidths.clear()
         pageHeights.clear()
         renderScales.clear()
@@ -991,7 +1129,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         dragCurrentPoint = null
         isDragging = false
         isDrawingInk = false
-        clearMovePreview()
+        layers.cancelMove()
         totalHeight = 0f
         lastNotifiedPage = -1
     }
@@ -1027,6 +1165,12 @@ class ContinuousPdfView(context: Context) : View(context) {
 
     private inner class GestureListener : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            // GestureDetector calls onDoubleTap before onDown for a recognized double-tap.
+            // Otherwise a new down removes the previous confirmation message, so deliver any
+            // still-pending distinct press here before tracking the new gesture.
+            pagePressTracker.begin(e.downTime, annotationMode)?.let { press ->
+                onPagePressListener?.invoke(press.page, press.point)
+            }
             // Turn or pan is decided once per gesture, at touch down.
             bookSwipeAction = if (isBookMode) {
                 BookTurnPolicy.swipeActionFor(annotationMode, currentScale)
@@ -1039,13 +1183,36 @@ class ContinuousPdfView(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            if (!isBookMode) return false
-            val direction = bookEdgeTapTurn(e) ?: return false
-            turnPage(direction)
+            val direction = if (isBookMode) bookEdgeTapTurn(e) else null
+            // Capture the release point before the double-tap timeout; the view may
+            // have moved by the time the platform confirms this tap.
+            val touch = screenToPdfPoint(e.x, e.y, requireWithinPage = true)
+            pagePressTracker.singleTapUp(
+                e.downTime,
+                touch?.let {
+                    PagePress(it.pageIndex, it.point)
+                },
+                direction
+            )
+            if (direction != null) {
+                turnPage(direction)
+                return true
+            }
+            return false
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            val press = pagePressTracker.confirm(e.downTime) ?: return false
+            onPagePressListener?.invoke(press.page, press.point)
             return true
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            pagePressTracker.cancel()
+        }
+
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            pagePressTracker.cancel()
             if (isBookMode && bookSwipeAction == BookTurnPolicy.SwipeAction.TURN) {
                 dragBookSwipe(e2.x - (e1?.x ?: bookSwipeDownX))
                 return true
@@ -1079,17 +1246,10 @@ class ContinuousPdfView(context: Context) : View(context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            pagePressTracker.cancel()
             // In book mode the first tap on an edge has already turned the page, so
             // the second is swallowed: a double-tap zooms only in the middle region.
-            if (isBookMode &&
-                !BookTurnPolicy.doubleTapZooms(
-                    annotationMode,
-                    currentScale,
-                    e.x,
-                    width.toFloat(),
-                    density
-                )
-            ) {
+            if (isBookMode && !BookTurnPolicy.doubleTapZooms(bookEdgeTapTurn(e))) {
                 return true
             }
             val targetScale = if (currentScale > minScale * 1.5f) minScale else minScale * 2.5f

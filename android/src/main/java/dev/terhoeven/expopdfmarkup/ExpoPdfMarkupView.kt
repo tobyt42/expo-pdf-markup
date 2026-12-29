@@ -20,6 +20,7 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
     }
 
     private val onPageChanged by EventDispatcher()
+    private val onPagePress by EventDispatcher()
     private val onLoadComplete by EventDispatcher()
     private val onError by EventDispatcher()
     private val onAnnotationsChanged by EventDispatcher()
@@ -34,13 +35,8 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
     private var savedScrollState: ContinuousPdfView.ScrollState? = null
     var useJsTextDialog: Boolean = false
 
-    private val annotationsChangeEmitter = AnnotationsChangeEmitter { json ->
-        pendingAnnotationsJson = json
-        onAnnotationsChanged(mapOf("annotations" to json))
-    }
-
     /** How ink points are written from the next edit on; changing it writes nothing. */
-    var inkPointFormat: InkPointFormat by annotationsChangeEmitter::inkPointFormat
+    var inkPointFormat: InkPointFormat by pdfView::inkPointFormat
 
     private var pendingTextPage: Int = -1
     private var pendingTextPoint: AnnotationPoint? = null
@@ -68,8 +64,12 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
                 )
             )
         }
-        pdfView.onAnnotationsChangedListener = {
-            emitAnnotationsChanged()
+        pdfView.onPagePressListener = { page, point ->
+            onPagePress(mapOf("page" to page, "point" to mapOf("x" to point.x, "y" to point.y)))
+        }
+        pdfView.onAnnotationsChangedListener = { json ->
+            pendingAnnotationsJson = json
+            onAnnotationsChanged(mapOf("annotations" to json))
         }
         pdfView.onTextInputRequested = { page, point, annotation ->
             if (useJsTextDialog) {
@@ -124,6 +124,22 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
         pdfView.scrollToPage(pageIndex)
     }
 
+    internal fun showPoint(
+        page: Int,
+        point: AnnotationPoint,
+        topInset: Float,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) = pdfView.showPoint(page, point, topInset, animated, onComplete)
+
+    internal fun getPosition(): ViewPosition? = pdfView.getPosition()
+
+    internal fun restorePosition(
+        position: ViewPosition,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) = pdfView.restorePosition(position, animated, onComplete)
+
     fun setPageBackgroundColor(color: Int?) {
         pdfView.pageBackgroundColor = color ?: android.graphics.Color.rgb(235, 235, 235)
         pdfView.setBackgroundColor(pdfView.pageBackgroundColor)
@@ -131,8 +147,12 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
     fun loadAnnotations(json: String?) {
         pendingAnnotationsJson = json
-        annotationsChangeEmitter.annotationsLoaded(json)?.let { pdfView.annotations = it }
+        pdfView.loadAnnotations(json)
     }
+
+    fun loadReadOnlyAnnotations(json: String?) = pdfView.loadReadOnlyAnnotations(json)
+
+    fun setReadOnlyAnnotationsOpacity(value: Double?) = pdfView.setReadOnlyAnnotationsOpacity(value)
 
     /** `"continuous"` (default) or `"book"`: one page at a time, turned sideways. */
     var displayMode: String = "continuous"
@@ -201,6 +221,10 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
      */
     fun turnPage(direction: BookTurnPolicy.Direction): Boolean = pdfView.turnPage(direction)
 
+    fun setEdgeTapsTurnPages(enabled: Boolean?) {
+        pdfView.edgeTapsTurnPages = enabled ?: true
+    }
+
     fun setAnnotationMode(mode: String?) {
         pdfView.annotationMode = mode ?: "none"
     }
@@ -223,10 +247,6 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
     fun setStampSize(value: Double?) {
         pdfView.stampSize = value?.toFloat() ?: 48f
-    }
-
-    private fun emitAnnotationsChanged() {
-        annotationsChangeEmitter.annotationsChanged(pdfView.annotations)
     }
 
     fun provideTextInput(text: String?) {

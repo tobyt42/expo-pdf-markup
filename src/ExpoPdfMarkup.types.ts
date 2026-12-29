@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
 /** Zero-origin visible-page points after page rotation, in PDF points with y increasing upward. */
@@ -116,7 +117,42 @@ export type TextInputRequest = {
  */
 export type DisplayMode = 'continuous' | 'book';
 
+/** Serializable view location, expressed in visible-page coordinates. */
+export type ViewPosition = {
+  /** 0-based page number. */
+  page: number;
+  /** The spot at the top-left of the view. May lie outside the page, e.g. in a margin. */
+  point: AnnotationPoint;
+  /** Relative zoom. 1 is the initial fit for the current display mode. */
+  zoom: number;
+};
+
+export type ShowPointOptions = {
+  page: number;
+  point: AnnotationPoint;
+  /** Distance below the top of the view, in view points. Defaults to 0. */
+  topInset?: number;
+  /** Defaults to false. */
+  animated?: boolean;
+};
+
+export type RestorePositionOptions = {
+  /** Defaults to false. */
+  animated?: boolean;
+};
+
+export type ExpoPdfMarkupViewRef = {
+  /** Shows a point while keeping the current zoom. Resolves false if the move cannot finish. */
+  showPoint(options: ShowPointOptions): Promise<boolean>;
+  /** Reads the current position, or null if no document is loaded. */
+  getPosition(): Promise<ViewPosition | null>;
+  /** Restores the location and relative zoom as closely as the layout allows. */
+  restorePosition(position: ViewPosition, options?: RestorePositionOptions): Promise<boolean>;
+};
+
 export type ExpoPdfMarkupViewProps = {
+  /** Optional ref for precise navigation and saving/restoring a view position. */
+  ref?: Ref<ExpoPdfMarkupViewRef>;
   /** Absolute local file path of the PDF to display. */
   source: string;
   /**
@@ -124,12 +160,28 @@ export type ExpoPdfMarkupViewProps = {
    * time. `page` and `onPageChanged` mean the same in both modes. Defaults to `'continuous'`.
    */
   displayMode?: DisplayMode;
-  /** 0-based page number to display. Can be used to restore scroll position on orientation change. */
+  /**
+   * Enable taps near the left or right edge to turn pages in book mode. Defaults to `true`.
+   * When `false`, edge taps can report `onPagePress` and double-tap zoom works at the edges
+   * where supported. Swipes and hardware keys still turn pages. Can change while reading.
+   */
+  edgeTapsTurnPages?: boolean;
+  /**
+   * 0-based page number to display. On Android and web, changing this scrolls to the top of the page.
+   * When using the ref for precise navigation, avoid feeding `onPageChanged` back into this prop.
+   */
   page?: number;
   /** Background colour shown behind the PDF pages. */
   backgroundColor?: string;
   /** Serialised {@link AnnotationsData} JSON string to load when the document opens. */
   annotations?: string;
+  /**
+   * Serialised {@link AnnotationsData} JSON drawn beneath the editable annotations. This layer
+   * cannot be edited and is excluded from `onAnnotationsChanged`. An empty or invalid set clears it.
+   */
+  readOnlyAnnotations?: string;
+  /** Opacity of each read-only annotation, multiplied by its own transparency. Defaults to 1, clamped to 0–1. */
+  readOnlyAnnotationsOpacity?: number;
   /**
    * How ink points are written in the annotation set JSON passed to `onAnnotationsChanged`:
    * `'object'` (`{"x": …, "y": …}`, the default) or `'array'` (`[x, y]`, smaller). Ink points are
@@ -163,10 +215,20 @@ export type ExpoPdfMarkupViewProps = {
   stampText?: string;
   /** Side length, in PDF points, of the square bounding box for newly placed stamps. Defaults to 48. */
   stampSize?: number;
-  /** Fired when the visible page changes. */
+  /**
+   * Fired when the visible page changes, including during ref navigation.
+   * Updating `page` from this event can undo a precise landing on Android and web.
+   */
   onPageChanged?: (event: {
     nativeEvent: { page: number; pageCount: number; pageWidth: number; pageHeight: number };
   }) => void;
+  /**
+   * Fired for a single tap on a page in view-only mode (`annotationMode="none"`). `page` is
+   * zero-based and `point` uses visible-page PDF points (origin at the bottom-left).
+   * Page turns, double-taps, drags, pinches, long presses and supported PDF link taps do not
+   * emit this event. Delivery may wait for the double-tap interval.
+   */
+  onPagePress?: (event: { nativeEvent: { page: number; point: AnnotationPoint } }) => void;
   /** Fired once the document has finished loading. */
   onLoadComplete?: (event: { nativeEvent: { pageCount: number } }) => void;
   /** Fired when the document fails to load. */
