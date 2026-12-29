@@ -175,12 +175,15 @@ final class MarkerTests: XCTestCase {
       let ink = TestInk.json()
       view.loadAnnotations(from: ink)
       view.loadReadOnlyAnnotations(from: ink)
-      try view.loadMarkers(from: json([marker("top", x: 350, y: 400, size: 48)]))
+      var top = marker("top", x: 350, y: 400, size: 48)
+      top["color"] = "rgb(32,64,128)"
+      try view.loadMarkers(from: json([top]))
       let image = try harness.render(zoom: 2, centeredOn: CGPoint(x: 350, y: 400))
       let pixel = try harness.pixelRect(of: CGRect(x: 349, y: 399, width: 2, height: 2))
       let rgb = try RGBAImage(image).rgb(x: Int(pixel.midX), y: Int(pixel.midY))
-      XCTAssertGreaterThan(rgb.z, rgb.x, "The blue marker covers both red ink layers")
-      XCTAssertGreaterThan(rgb.z, rgb.y)
+      XCTAssertEqual(rgb.x, 32, accuracy: 3, "The blue marker covers both red ink layers")
+      XCTAssertEqual(rgb.y, 64, accuracy: 3)
+      XCTAssertEqual(rgb.z, 128, accuracy: 3)
       let attachment = XCTAttachment(image: UIImage(cgImage: image))
       attachment.name = "Markers over ink, rotation \(rotation), \(mode)"
       attachment.lifetime = .keepAlways

@@ -1,3 +1,4 @@
+import ExpoModulesCore
 import UIKit
 
 /// Marker and label geometry in view points, shared by drawing, hit testing and accessibility.
@@ -60,7 +61,8 @@ struct MarkerAppearance: Equatable {
     defer { context.restoreGState() }
     context.clip(to: pageBounds)
     context.setAlpha(marker.alpha)
-    let color = AnnotationSerializer.colorFromHex(marker.color) ?? .systemBlue
+    let color = (try? UIColor.convert(from: marker.color.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)))
+      ?? .black
     let outlined = marker.variant == "outlined"
     let strokeWidth = circle.width * 0.08
     let shape = UIBezierPath(ovalIn: circle.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2))
