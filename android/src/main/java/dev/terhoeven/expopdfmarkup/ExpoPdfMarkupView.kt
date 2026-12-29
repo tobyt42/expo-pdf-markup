@@ -21,6 +21,8 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
     private val onPageChanged by EventDispatcher()
     private val onPagePress by EventDispatcher()
+    private val onMarkerPress by EventDispatcher()
+    private val onMarkerMoved by EventDispatcher()
     private val onLoadComplete by EventDispatcher()
     private val onError by EventDispatcher()
     private val onAnnotationsChanged by EventDispatcher()
@@ -29,6 +31,7 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
     private var renderer: PdfRenderer? = null
     private var fileDescriptor: ParcelFileDescriptor? = null
     private var currentSource: String? = null
+    private var markerSource: String? = null
     private var lastLoadedSource: String? = null
     private var pendingAnnotationsJson: String? = null
     private var sourceToReloadOnAttach: String? = null
@@ -67,6 +70,16 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
         pdfView.onPagePressListener = { page, point ->
             onPagePress(mapOf("page" to page, "point" to mapOf("x" to point.x, "y" to point.y)))
         }
+        pdfView.onMarkerPressListener = { id -> onMarkerPress(mapOf("id" to id)) }
+        pdfView.onMarkerMovedListener = { id, page, point ->
+            onMarkerMoved(
+                mapOf(
+                    "id" to id,
+                    "page" to page,
+                    "point" to mapOf("x" to point.x, "y" to point.y)
+                )
+            )
+        }
         pdfView.onAnnotationsChangedListener = { json ->
             pendingAnnotationsJson = json
             onAnnotationsChanged(mapOf("annotations" to json))
@@ -96,6 +109,10 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
         try {
             close()
+            if (source != markerSource) {
+                markerSource = source
+                pdfView.resetMarkersForSource()
+            }
             val file = File(source)
             if (!file.exists()) {
                 onError(mapOf("message" to "File not found: $source"))
@@ -149,6 +166,10 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
         pendingAnnotationsJson = json
         pdfView.loadAnnotations(json)
     }
+
+    fun loadMarkers(json: String?) = pdfView.loadMarkers(json)
+
+    fun pulseMarker(id: String) = pdfView.pulseMarker(id)
 
     fun loadReadOnlyAnnotations(json: String?) = pdfView.loadReadOnlyAnnotations(json)
 
