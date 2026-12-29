@@ -285,6 +285,8 @@ extension ExpoPdfMarkupView {
   /// turns once (as on Android, a third quick tap turns again).
   func handleBookTap(at location: CGPoint, tapCount: Int = 1) {
     guard tapCount % 2 == 1, let direction = bookEdgeTurn(at: location) else { return }
+    // A tap may begin just outside the edge zone and finish inside it. The turn consumes it.
+    discardPendingPagePress()
     turnBookPage(direction, from: .edgeTap)
   }
 

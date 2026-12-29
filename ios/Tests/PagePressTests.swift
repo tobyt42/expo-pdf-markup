@@ -37,6 +37,33 @@ final class PagePressTests: XCTestCase {
     try assertPoint(events().first, x: 400, y: 500)
   }
 
+  @MainActor func testBookTapCrossingEdgeBoundaryConsumesPressButKeyTurnDoesNot() throws {
+    let (view, window) = try showPage(mode: "book", pageCount: 3)
+    defer { window.isHidden = true }
+    let events = recordPresses(view)
+    let tap = PagePressTestTap()
+    let edgeBoundary = view.bounds.width - view.bookEdgeZoneWidth
+    let start = CGPoint(x: edgeBoundary - 1, y: view.bounds.midY)
+    tap.suppliedLocation = view.pdfView.convert(start, from: view)
+    XCTAssertTrue(view.preparePagePress(at: tap.suppliedLocation))
+
+    // The tiny movement is still a tap, but the book handler sees the release inside the edge.
+    view.handleBookTap(at: CGPoint(x: edgeBoundary + 1, y: start.y))
+    view.handlePagePressGesture(tap)
+    XCTAssertTrue(events().isEmpty)
+    XCTAssertEqual(try view.pdfView.document?.index(for: XCTUnwrap(view.pdfView.currentPage)), 1)
+    RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.4))
+
+    let secondPage = try XCTUnwrap(view.pdfView.currentPage)
+    tap.suppliedLocation = view.pdfView.convert(CGPoint(x: 400, y: 500), from: secondPage)
+    XCTAssertTrue(view.preparePagePress(at: tap.suppliedLocation))
+    XCTAssertTrue(view.turnBookPage(.next, from: .key))
+    view.handlePagePressGesture(tap)
+    XCTAssertEqual(events().count, 1)
+    XCTAssertEqual(events().first?["page"] as? Int, 1)
+    try assertPoint(events().first, x: 400, y: 500)
+  }
+
   @MainActor func testDelayedPressIsDiscardedWhenDocumentChanges() throws {
     let (view, window) = try showPage()
     let page = try XCTUnwrap(view.pdfView.currentPage)

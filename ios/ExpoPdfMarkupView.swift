@@ -431,6 +431,10 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     ])
   }
 
+  func discardPendingPagePress() {
+    pendingPagePress = nil
+  }
+
   /// Capture the page and visible point when the tap is admitted, before waiting for a possible
   /// double-tap. A key, page command or zoom may move the PDF while recognition is pending.
   func preparePagePress(at location: CGPoint) -> Bool {
