@@ -12,13 +12,17 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.pdf.PdfRenderer
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.DecelerateInterpolator
 import android.widget.OverScroller
+import androidx.core.view.ViewCompat
 import java.util.UUID
 
 /**
@@ -93,6 +97,70 @@ class ContinuousPdfView(context: Context) : View(context) {
     var onPageChangeListener: (
         (page: Int, pageCount: Int, pageWidth: Int, pageHeight: Int) -> Unit
     )? = null
+
+    private val markerLayer = MarkerLayer()
+    private val markerRenderer = MarkerRenderer()
+    private var markerDown: MotionEvent? = null
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val markerPulses = mutableMapOf<String, Long>()
+    private var markerAccessibility: MarkerAccessibility? = null
+    private val markerAccessibilityBaseImportance = importantForAccessibility
+    private val markerAccessibilityBaseFocusable = isFocusable
+    var onMarkerPressListener: ((String) -> Unit)? = null
+    var onMarkerMovedListener: ((String, Int, AnnotationPoint) -> Unit)? = null
+
+    fun loadMarkers(json: String?) {
+        markerLayer.load(json)
+        markersChanged()
+    }
+
+    fun resetMarkersForSource() {
+        cancelMarkerGesture()
+        markerLayer.reset()
+        markerPulses.clear()
+        markersChanged()
+    }
+
+    fun pulseMarker(id: String) {
+        if (markerLayer.markers(pageBitmaps.size).none { it.id == id }) return
+        markerPulses[id] = SystemClock.uptimeMillis()
+        invalidate()
+    }
+
+    private fun markersChanged() {
+        val accessible = markerLayer.markers(pageBitmaps.size).any {
+            it.pressable ||
+                it.accessibilityLabel != null
+        }
+        if (accessible && markerAccessibility == null) {
+            markerAccessibility = MarkerAccessibility(this, density, ::markerPlacements) {
+                onMarkerPressListener?.invoke(it)
+            }
+        }
+        markerAccessibility?.invalidateRoot()
+        if (!accessible && markerAccessibility != null) {
+            markerAccessibility = null
+            ViewCompat.setAccessibilityDelegate(this, null)
+            importantForAccessibility = markerAccessibilityBaseImportance
+            isFocusable = markerAccessibilityBaseFocusable
+        }
+        invalidate()
+    }
+
+    override fun dispatchHoverEvent(event: MotionEvent): Boolean =
+        markerAccessibility?.dispatchHoverEvent(event) == true || super.dispatchHoverEvent(event)
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        markerAccessibility?.dispatchKeyEvent(event) == true || super.dispatchKeyEvent(event)
+
+    override fun onFocusChanged(
+        gainFocus: Boolean,
+        direction: Int,
+        previouslyFocusedRect: android.graphics.Rect?
+    ) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+        markerAccessibility?.onFocusChanged(gainFocus, direction, previouslyFocusedRect)
+    }
 
     // Annotation state
     private val layers =
@@ -222,7 +290,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             pendingScrollRestore = null
         }
 
-        invalidate()
+        markersChanged()
         notifyPageChange()
     }
 
@@ -288,7 +356,75 @@ class ContinuousPdfView(context: Context) : View(context) {
                 canvas.drawRect(left, top, right, bottom, paint)
             }
         }
+        drawMarkers(canvas)
     }
+
+    /** All marker overlays are drawn after both annotation layers and the live tool previews. */
+    private fun drawMarkers(canvas: Canvas) {
+        val now = SystemClock.uptimeMillis()
+        markerPulses.entries.removeAll { now - it.value >= 1000L }
+        val animate = markerPulses.isNotEmpty() && animationsEnabled()
+        for (placement in markerPlacements()) {
+            val pulse = markerPulses[placement.marker.id]?.let { start ->
+                if (animate) {
+                    kotlin.math.sin(
+                        (now - start) / 1000f * Math.PI.toFloat()
+                    ).coerceAtLeast(0f)
+                } else {
+                    0f
+                }
+            }
+            val page = markerPageBounds(placement.marker.page) ?: continue
+            canvas.save()
+            canvas.clipRect(page.x, page.y, page.x + page.width, page.y + page.height)
+            markerRenderer.draw(canvas, placement, pulse)
+            canvas.restore()
+        }
+        if (animate) {
+            postInvalidateOnAnimation()
+        } else if (markerPulses.isNotEmpty()) {
+            postInvalidateDelayed(1000L)
+        }
+    }
+
+    private fun markerPageTransform(page: Int): ViewportTransform? {
+        if (page !in pageBitmaps.indices) return null
+        if (!isBookMode) return currentTransform()
+        if (page == bookPager.currentPage) return currentTransform().copy(panX = panX - slideOffset)
+        if (page != slideNeighbour) return null
+        val side = if (page > bookPager.currentPage) 1f else -1f
+        val target = positionSlideTarget ?: ViewportTransform(0f, 0f, 1f)
+        return target.copy(panX = target.panX - slideOffset - side * width)
+    }
+
+    private fun markerPageBounds(page: Int): AnnotationBounds? {
+        val transform = markerPageTransform(page) ?: return null
+        return AnnotationBounds(
+            pageXOffsets[page] * transform.zoom - transform.panX,
+            pageYOffsets[page] * transform.zoom - transform.panY,
+            pageWidths[page] * renderScales[page] * transform.zoom,
+            pageHeights[page] * renderScales[page] * transform.zoom
+        )
+    }
+
+    private fun markerPlacements(): List<MarkerPlacement> =
+        markerLayer.markers(pageBitmaps.size).mapNotNull { marker ->
+            val page = markerPageBounds(marker.page) ?: return@mapNotNull null
+            if (page.x + page.width < 0f || page.x > width || page.y + page.height < 0f ||
+                page.y > height
+            ) {
+                return@mapNotNull null
+            }
+            val scale = page.width / pageWidths[marker.page]
+            val center = AnnotationPoint(
+                page.x + marker.point.x * scale,
+                page.y + page.height - marker.point.y * scale
+            )
+            if (!center.x.isFinite() || !center.y.isFinite() || !(marker.size * scale).isFinite()) {
+                return@mapNotNull null
+            }
+            markerRenderer.place(marker, center, scale, page)
+        }
 
     /** Draws page [i] and its markup in content space, at its layout offset. */
     private fun drawPage(canvas: Canvas, i: Int, renderedAnnotations: List<AnnotationModel>) {
@@ -369,6 +505,111 @@ class ContinuousPdfView(context: Context) : View(context) {
             slideAnimator?.end()
         }
 
+        if (handleMarkerTouch(event)) return true
+        return handleDocumentTouch(event)
+    }
+
+    /** Delay only a touch that starts on an interactive marker. A nonmovable marker drag
+     * replays its original down into the normal document/tool path. */
+    private fun handleMarkerTouch(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+            cancelMarkerGesture()
+            val placement =
+                hitMarker(markerPlacements(), AnnotationPoint(event.x, event.y), density)
+                    ?: return false
+            val touch = screenToPdfPoint(event.x, event.y, placement.marker.page) ?: return false
+            scroller.forceFinished(true)
+            // This down belongs to a distinct marker gesture, so confirm an earlier page tap
+            // and prevent a future ordinary tap from double-tapping across the marker press.
+            pagePressTracker.begin(event.downTime, annotationMode)?.let {
+                onPagePressListener?.invoke(it.page, it.point)
+            }
+            pagePressTracker.cancel()
+            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+            gestureDetector.onTouchEvent(cancel)
+            cancel.recycle()
+            markerLayer.begin(placement.marker, touch.point)
+            markerDown = MotionEvent.obtain(event)
+            return true
+        }
+        val down = markerDown ?: return false
+        val page = markerLayer.activePage
+        if (page == null) {
+            // Marker props changed mid-gesture. Wait for the next new touch before tools resume.
+            if (event.actionMasked == MotionEvent.ACTION_UP ||
+                event.actionMasked == MotionEvent.ACTION_CANCEL
+            ) {
+                cancelMarkerGesture()
+            }
+            return true
+        }
+        when (event.actionMasked) {
+            MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                val dx = event.x - down.x
+                val dy = event.y - down.y
+                val passedSlop = dx * dx + dy * dy > touchSlop * touchSlop
+                val touch = screenToPdfPoint(event.x, event.y, page) ?: return true
+                val action = markerLayer.drag(
+                    touch.point,
+                    passedSlop,
+                    pageWidths[page].toFloat(),
+                    pageHeights[page].toFloat()
+                )
+                if (action == MarkerDragAction.PASS_THROUGH) {
+                    markerDown = null
+                    handleDocumentTouch(down)
+                    down.recycle()
+                    return false
+                }
+                if (event.actionMasked == MotionEvent.ACTION_UP) {
+                    val result = if (action == MarkerDragAction.PENDING &&
+                        event.eventTime - down.eventTime >= ViewConfiguration.getLongPressTimeout()
+                    ) {
+                        null
+                    } else {
+                        markerLayer.finish()
+                    }
+                    cancelMarkerGesture()
+                    when (result) {
+                        is MarkerGestureResult.Pressed -> onMarkerPressListener?.invoke(result.id)
+
+                        is MarkerGestureResult.Moved -> onMarkerMovedListener?.invoke(
+                            result.id,
+                            result.page,
+                            result.point
+                        )
+
+                        null -> Unit
+                    }
+                    markersChanged()
+                } else if (action == MarkerDragAction.MOVING) {
+                    invalidate()
+                }
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                markerLayer.cancel()
+                markerDown = null
+                handleDocumentTouch(down)
+                down.recycle()
+                invalidate()
+                return false
+            }
+
+            MotionEvent.ACTION_CANCEL -> cancelMarkerGesture()
+        }
+        return true
+    }
+
+    private fun cancelMarkerGesture() {
+        if (markerDown == null) return
+        markerLayer.cancel()
+        markerDown?.recycle()
+        markerDown = null
+        invalidate()
+    }
+
+    private fun handleDocumentTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pagePressTracker.cancel()
         }
@@ -452,6 +693,7 @@ class ContinuousPdfView(context: Context) : View(context) {
      * discarded rather than committed.
      */
     fun cancelActiveGestures() {
+        cancelMarkerGesture()
         pagePressTracker.cancel()
         cancelPositionMove()
         isDrawingInk = false
@@ -1107,11 +1349,13 @@ class ContinuousPdfView(context: Context) : View(context) {
             lastNotifiedPage = page
             val pw = if (page < pageWidths.size) pageWidths[page] else 0
             val ph = if (page < pageHeights.size) pageHeights[page] else 0
+            markerAccessibility?.invalidateRoot()
             onPageChangeListener?.invoke(page, pageBitmaps.size, pw, ph)
         }
     }
 
     fun recycle() {
+        cancelMarkerGesture()
         pagePressTracker.cancel()
         cancelPositionMove()
         scroller.forceFinished(true)
