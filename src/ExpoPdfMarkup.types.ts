@@ -267,8 +267,8 @@ export type ExpoPdfMarkupViewProps = {
   /**
    * Fired for a single tap on a page in view-only mode (`annotationMode="none"`). `page` is
    * zero-based and `point` uses visible-page PDF points (origin at the bottom-left).
-   * Page turns, double-taps, drags, pinches, long presses and supported PDF link taps do not
-   * emit this event. Delivery may wait for the double-tap interval.
+   * Page turns, double-taps, drags, pinches, long presses, marker presses and supported PDF link
+   * taps do not emit this event. Delivery may wait for the double-tap interval.
    */
   onPagePress?: (event: { nativeEvent: { page: number; point: AnnotationPoint } }) => void;
   /** Fired once the document has finished loading. */

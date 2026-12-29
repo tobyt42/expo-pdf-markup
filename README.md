@@ -231,7 +231,8 @@ with the origin at the bottom-left and units in PDF points.
 ```
 
 Page-turn taps, double-taps, drags, swipes, pinches, long presses, taps outside a page,
-active annotation tools and taps that follow supported PDF links do not emit `onPagePress`.
+active annotation tools, marker presses and taps that follow supported PDF links do not emit
+`onPagePress`.
 Single-tap delivery may wait for the platform's double-tap interval.
 
 `edgeTapsTurnPages` defaults to `true` and applies only in book mode. Set it to `false`
