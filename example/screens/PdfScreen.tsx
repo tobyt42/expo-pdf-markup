@@ -4,6 +4,8 @@ import type {
   AnnotationPoint,
   DisplayMode,
   ExpoPdfMarkupViewRef,
+  Marker,
+  MarkersData,
   StampDefinition,
   TextInputRequest,
   ViewPosition,
@@ -107,6 +109,11 @@ export default function PdfScreen({
   const [edgeTapsTurnPages, setEdgeTapsTurnPages] = useState(true);
   const [pagePress, setPagePress] = useState<{ page: number; point: AnnotationPoint } | null>(null);
 
+  const [markers, setMarkers] = useState<Marker[]>([]);
+  const [placingMarker, setPlacingMarker] = useState(false);
+  const markerNumber = useRef(0);
+  const markerData: MarkersData = { version: 1, markers };
+
   const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
   const [previousPosition, setPreviousPosition] = useState<ViewPosition | null>(null);
 
@@ -122,6 +129,43 @@ export default function PdfScreen({
     if (moved) setPreviousPosition(previous);
   };
 
+  const handleMarkerPress = async (id: string) => {
+    if (annotationMode === 'eraser') {
+      setMarkers((current) => current.filter((marker) => marker.id !== id));
+      return;
+    }
+    const target = markers.find(
+      (marker) => marker.id === (id === 'link-forward' ? 'link-back' : 'link-forward')
+    );
+    const view = pdfRef.current;
+    if (!target || !view) return;
+    const previous = await view.getPosition();
+    if (await view.showPoint({ page: target.page, point: target.point, topInset: 48 })) {
+      setPreviousPosition(previous);
+      await view.pulseMarker(target.id);
+    }
+  };
+
+  const handlePagePress = (press: { page: number; point: AnnotationPoint }) => {
+    setPagePress(press);
+    if (!placingMarker) return;
+    const id = `placed-${++markerNumber.current}`;
+    setMarkers((current) => [
+      ...current,
+      {
+        ...press,
+        id,
+        color: '#A23A26',
+        icon: 'flag',
+        movable: true,
+        pressable: true,
+        accessibilityLabel: 'Placed marker',
+        label: 'Link to start',
+      },
+    ]);
+    setPlacingMarker(false);
+  };
+
   const returnToPosition = async () => {
     if (previousPosition && (await pdfRef.current?.restorePosition(previousPosition))) {
       setPreviousPosition(null);
@@ -132,6 +176,8 @@ export default function PdfScreen({
     setPageReadout(null);
     setPagePress(null);
     setPreviousPosition(null);
+    setMarkers([]);
+    setPlacingMarker(false);
     onDocumentChange(id);
   };
 
@@ -168,7 +214,16 @@ export default function PdfScreen({
           source={pdfPath}
           displayMode={displayMode}
           edgeTapsTurnPages={edgeTapsTurnPages}
-          onPagePress={({ nativeEvent }) => setPagePress(nativeEvent)}
+          onPagePress={({ nativeEvent }) => handlePagePress(nativeEvent)}
+          markers={JSON.stringify(markerData)}
+          onMarkerPress={({ nativeEvent }) => void handleMarkerPress(nativeEvent.id)}
+          onMarkerMoved={({ nativeEvent }) =>
+            setMarkers((current) =>
+              current.map((marker) =>
+                marker.id === nativeEvent.id ? { ...marker, ...nativeEvent } : marker
+              )
+            )
+          }
           style={styles.pdf}
           annotations={annotations}
           readOnlyAnnotations={readOnlyAnnotations}
@@ -180,9 +235,34 @@ export default function PdfScreen({
           stampText={armedStamp?.text}
           stampSize={48}
           onTextInputRequested={handleTextInputRequested}
-          onLoadComplete={({ nativeEvent: { pageCount } }) =>
-            console.log(`PDF loaded: ${pageCount} pages`)
-          }
+          onLoadComplete={({ nativeEvent: { pageCount } }) => {
+            console.log(`PDF loaded: ${pageCount} pages`);
+            setMarkers([
+              {
+                id: 'link-forward',
+                page: 0,
+                point: { x: 100, y: 300 },
+                color: '#215E9E',
+                icon: 'arrow-forward',
+                label: 'Go to target',
+                pressable: true,
+                movable: true,
+                accessibilityLabel: 'Go to target marker',
+              },
+              {
+                id: 'link-back',
+                page: Math.min(1, pageCount - 1),
+                point: { x: 180, y: 400 },
+                color: '#215E9E',
+                variant: 'outlined',
+                icon: 'arrow-back',
+                label: 'Go to start',
+                pressable: true,
+                movable: true,
+                accessibilityLabel: 'Go to start marker',
+              },
+            ]);
+          }}
           onPageChanged={({ nativeEvent: { page, pageCount } }) => {
             console.log(`Page ${page + 1} of ${pageCount}`);
             setPageReadout({ page, pageCount });
@@ -235,6 +315,23 @@ export default function PdfScreen({
           </Pressable>
           <Pressable style={styles.button} disabled={!previousPosition} onPress={returnToPosition}>
             <Text style={styles.buttonText}>Back to position</Text>
+          </Pressable>
+        </View>
+
+        <View style={styles.toolbarRow}>
+          <Pressable
+            style={[styles.button, placingMarker && styles.buttonActive]}
+            onPress={() => {
+              setPlacingMarker((active) => !active);
+              onAnnotationModeChange('none');
+            }}
+          >
+            <Text style={styles.buttonText}>
+              {placingMarker ? 'Tap page to place' : 'Place marker'}
+            </Text>
+          </Pressable>
+          <Pressable style={styles.button} onPress={() => setMarkers([])}>
+            <Text style={styles.buttonText}>Clear markers</Text>
           </Pressable>
         </View>
 

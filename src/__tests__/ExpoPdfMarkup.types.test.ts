@@ -91,3 +91,20 @@ it('accepts a view ref and a serialisable position', () => {
   const position: ViewPosition = { page: 1, point: { x: -10, y: 120 }, zoom: 2 };
   expect(JSON.parse(JSON.stringify(position))).toEqual(position);
 });
+
+it('accepts versioned markers and marker events through the public view API', () => {
+  const data: import('../index').MarkersData = {
+    version: 1,
+    markers: [{ id: 'target', page: 0, point: { x: 25, y: 30 }, color: '#334455', icon: 'flag' }],
+  };
+  const ref = createRef<ExpoPdfMarkupViewRef>();
+  accept({
+    source: 'test.pdf',
+    ref,
+    markers: JSON.stringify(data),
+    onMarkerPress: ({ nativeEvent }) => expect(typeof nativeEvent.id).toBe('string'),
+    onMarkerMoved: ({ nativeEvent }) => expect(typeof nativeEvent.point.x).toBe('number'),
+  });
+  const pulse = () => ref.current?.pulseMarker('target');
+  expect(pulse()).toBeUndefined();
+});
