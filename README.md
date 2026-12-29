@@ -239,6 +239,60 @@ to allow ordinary page taps at the edges and double-tap zoom there where support
 Swipes and hardware keys still turn pages. You can toggle the prop while a document is open
 without moving the view. Host apps on iOS and Android need a native rebuild to use these props.
 
+## Markers
+
+Markers are host-controlled signs drawn above both read-only and editable annotations. They use
+visible-page PDF coordinates, with `point` at the centre of the circle. Markers stay upright on
+rotated pages and scale as the page zooms. Pass a serialised `MarkersData` value as `markers`.
+
+```tsx
+const markerData: MarkersData = {
+  version: 1,
+  markers: [
+    {
+      id: 'jump', page: 0, point: { x: 100, y: 300 }, color: '#215E9E',
+      icon: 'arrow-forward', label: 'Next section', pressable: true, movable: true,
+      accessibilityLabel: 'Go to next section',
+    },
+  ],
+};
+
+<ExpoPdfMarkupView
+  ref={pdfRef}
+  source={pdfPath}
+  markers={JSON.stringify(markerData)}
+  onMarkerPress={({ nativeEvent: { id } }) => console.log(id)}
+  onMarkerMoved={({ nativeEvent: { id, page, point } }) => {
+    // Update the host app's marker data with the new position.
+    console.log(id, page, point);
+  }}
+/>
+```
+
+Each marker requires `id`, `page`, `point`, and `color`. The optional `variant` is `'filled'`
+(default) or `'outlined'`, and `size` is the diameter in PDF points (default 28). Choose an
+`icon` (`'arrow-back'`, `'arrow-forward'` or `'flag'`) or `text` of up to three characters.
+An unrecognised icon falls back to text. `label` displays beside the marker, `opacity` defaults
+to 1, and `selected` adds a ring. `pressable` and `movable` both default to false.
+
+A pressable marker or its label has a touch area of at least 44 by 44 view points at any zoom.
+Overlapping hit areas choose the closest marker. Presses take priority over book edge turns,
+double-tap zoom, page presses, embedded links and annotation tools. Dragging a movable marker
+keeps it within its page and emits one move event on release. A cancelled drag restores its
+previous position. Inert markers allow touches through, and markers are excluded from annotation
+editing and the annotation change events. To remove markers with an eraser, handle presses and
+update your marker data while the eraser is active.
+
+Marker updates apply while the document is open without moving the view. Empty or unreadable
+JSON clears the layer, invalid entries and pages outside the document are skipped, and duplicate
+IDs use the last valid entry. The dropped position stays until the next marker data update.
+
+Supply `accessibilityLabel` for every pressable marker. It is exposed as an accessible button,
+including keyboard activation on web. Labelled inert markers are also accessible. Call
+`await pdfRef.current?.pulseMarker(id)` to highlight a marker for about a second, respecting
+reduced motion. Combine `showPoint`, `getPosition` and `restorePosition` to build links and a way
+back in your host app. A native rebuild is required on iOS and Android.
+
 ## Development
 
 This module uses the [Expo Modules API](https://docs.expo.dev/modules/overview/). The `example` directory contains a test app.
