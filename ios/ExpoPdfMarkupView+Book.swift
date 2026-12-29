@@ -169,8 +169,10 @@ extension ExpoPdfMarkupView {
     switch input {
     case .key:
       return true
-    case .swipe, .edgeTap:
+    case .swipe:
       return currentMode == "none" && !isZoomedBeyondFit
+    case .edgeTap:
+      return edgeTapsTurnPages && currentMode == "none" && !isZoomedBeyondFit
     }
   }
 
@@ -341,7 +343,8 @@ extension ExpoPdfMarkupView {
       return allowsBookTurn(from: .swipe) && abs(velocity.x) > abs(velocity.y)
     }
     if gesture === bookTapGesture {
-      return allowsBookTurn(from: .edgeTap)
+      // The tap still claims hardware-key focus when edge turns are disabled.
+      return allowsBookTurn(from: .swipe)
     }
     if gesture === bookEdgeDoubleTapGesture {
       return bookEdgeTurn(at: gesture.location(in: self)) != nil
