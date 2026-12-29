@@ -191,6 +191,7 @@ extension ExpoPdfMarkupView {
   private func showBookPage(_ page: PDFPage, direction: BookTurnDirection, dragOffset: CGFloat = 0) {
     let width = max(pdfView.bounds.width, 1)
     let outgoing = pdfView.snapshotView(afterScreenUpdates: false)
+    if let outgoing { markerLayer?.addToBookSnapshot(outgoing) }
     finishBookAnimation()
 
     pdfView.transform = .identity
@@ -203,6 +204,7 @@ extension ExpoPdfMarkupView {
       outgoing.frame = pdfView.frame.offsetBy(dx: dragOffset, dy: 0)
       addSubview(outgoing)
       bookTurnSnapshot = outgoing
+      markerLayer?.positionOverlay()
     }
     // Next slides in from the right, previous from the left.
     let incomingStart = direction == .next ? width + dragOffset : -width + dragOffset

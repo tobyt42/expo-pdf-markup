@@ -14,6 +14,9 @@ public class ExpoPdfMarkupModule: Module {
     AsyncFunction("showPoint", showPoint).runOnQueue(.main)
     AsyncFunction("getPosition", getPosition).runOnQueue(.main)
     AsyncFunction("restorePosition", restorePosition).runOnQueue(.main)
+    AsyncFunction("pulseMarker") { (viewTag: Int, id: String) in
+      self.appContext?.findView(withTag: viewTag, ofType: ExpoPdfMarkupView.self)?.pulseMarker(id)
+    }.runOnQueue(.main)
 
     View(ExpoPdfMarkupView.self) {
       Prop("source") { (view: ExpoPdfMarkupView, source: String) in
@@ -30,6 +33,10 @@ public class ExpoPdfMarkupModule: Module {
 
       Prop("annotations") { (view: ExpoPdfMarkupView, json: String?) in
         view.loadAnnotations(from: json)
+      }
+
+      Prop("markers") { (view: ExpoPdfMarkupView, json: String?) in
+        view.loadMarkers(from: json)
       }
 
       Prop("readOnlyAnnotations") { (view: ExpoPdfMarkupView, json: String?) in
@@ -81,7 +88,8 @@ public class ExpoPdfMarkupModule: Module {
       }
 
       Events(
-        "onPageChanged", "onPagePress", "onLoadComplete", "onError", "onAnnotationsChanged", "onTextInputRequested"
+        "onPageChanged", "onPagePress", "onLoadComplete", "onError", "onAnnotationsChanged", "onTextInputRequested",
+        "onMarkerPress", "onMarkerMoved"
       )
     }
   }
