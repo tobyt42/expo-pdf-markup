@@ -125,6 +125,61 @@ export default function App() {
 }
 ```
 
+### Navigate to an exact point and save a position
+
+On iOS, Android and web, attach an `ExpoPdfMarkupViewRef` to navigate within a page in
+continuous or book mode. Pages are zero-based and points use the same visible-page PDF
+coordinates as annotations (origin at the bottom-left, y increasing upwards, after crop and
+rotation). `topInset` is measured in view points from the top of the view.
+
+```tsx
+import { ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
+import type { ExpoPdfMarkupViewRef, ViewPosition } from '@tobyt/expo-pdf-markup';
+import { useRef } from 'react';
+import { Button, View } from 'react-native';
+
+function Reader({ pdfPath }: { pdfPath: string }) {
+  const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
+  const previous = useRef<ViewPosition | null>(null);
+
+  async function jump() {
+    previous.current = (await pdfRef.current?.getPosition()) ?? null;
+    await pdfRef.current?.showPoint({ page: 2, point: { x: 100, y: 400 }, topInset: 24 });
+  }
+
+  async function goBack() {
+    if (previous.current) {
+      // The position can also be stored and restored in a later session.
+      const stored = JSON.stringify(previous.current);
+      await pdfRef.current?.restorePosition(JSON.parse(stored));
+    }
+  }
+
+  return (
+    <View style={{ flex: 1 }}>
+      <ExpoPdfMarkupView ref={pdfRef} source={pdfPath} style={{ flex: 1 }} />
+      <Button title="Jump to point" onPress={jump} />
+      <Button title="Back" onPress={goBack} />
+    </View>
+  );
+}
+```
+
+`showPoint` keeps the current zoom and brings the point into view, constrained by the document
+edges. It scrolls sideways only when needed. `getPosition` returns the page, the point at the
+view's top-left (which may lie in a margin), and the relative zoom. A zoom of `1` means the
+initial fitted size for the current display mode. `restorePosition` returns to that position and
+zoom as closely as possible after a resize, rotation or display mode change.
+
+Both moving methods accept `animated: true` (`restorePosition` takes this in its optional second
+argument). Animation defaults to off and respects reduced motion. The methods resolve `true`
+when the move finishes or `false` when the document or page is unavailable or the move is
+interrupted. `getPosition` resolves `null` when no document is loaded.
+
+`onPageChanged` continues firing as the visible page changes. Avoid copying its page back into
+the `page` prop when using precise navigation. Changing `page` on Android and web scrolls to the
+page's top, which can undo the precise landing.
+
 ### Custom text input UI
 
 If you provide `onTextInputRequested`, the built-in native prompt is skipped and your callback is

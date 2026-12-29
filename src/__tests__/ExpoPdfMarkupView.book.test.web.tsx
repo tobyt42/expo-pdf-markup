@@ -1,9 +1,9 @@
 import * as pdfjs from 'pdfjs-dist';
-import { act, type ReactNode } from 'react';
+import { act, createRef, type ReactNode } from 'react';
 
 import arrayFormSet from '../../fixtures/annotations-v1-array.json';
 import objectFormSet from '../../fixtures/annotations-v1.json';
-import type { ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
+import type { ExpoPdfMarkupViewProps, ExpoPdfMarkupViewRef } from '../ExpoPdfMarkup.types';
 import ExpoPdfMarkupView from '../ExpoPdfMarkupView.web';
 
 // The repo has no @types/react-dom, so type the small part of react-dom/client used here.
@@ -226,6 +226,60 @@ function press(key: string, target: Element = document.body, init: KeyboardEvent
   return event;
 }
 
+/** jsdom does not lay out the document. Supply client rectangles and scroll extents using
+ * the rendered page sizes, slot placement and zoom, as the browser would. */
+function installPositionGeometry() {
+  const el = view();
+  let viewWidth = VIEW_WIDTH;
+  let viewHeight = VIEW_HEIGHT;
+  const zoom = () => Number((el.firstElementChild as HTMLElement).style.zoom || 1);
+  const pages = () => Array.from(el.querySelectorAll<HTMLElement>('[data-pdf-page]'));
+  const book = () => el.dataset.displayMode === 'book';
+  const pageHeight = (page: HTMLElement) => parseFloat(page.style.height);
+  const rectangle = (left: number, top: number, width: number, height: number) =>
+    ({ left, top, width, height, right: left + width, bottom: top + height }) as DOMRect;
+  Object.defineProperties(el, {
+    clientWidth: { get: () => viewWidth },
+    clientHeight: { get: () => viewHeight },
+    scrollWidth: { get: () => viewWidth * zoom() },
+    scrollHeight: {
+      get: () =>
+        (book() ? viewHeight : pages().reduce((sum, p) => sum + pageHeight(p) + 8, -8)) * zoom(),
+    },
+  });
+  const original = HTMLElement.prototype.getBoundingClientRect;
+  jest.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+    this: HTMLElement
+  ) {
+    if (this === el) return rectangle(0, 0, viewWidth, viewHeight);
+    if (!this.hasAttribute('data-pdf-page')) return original.call(this);
+    const width = parseFloat(this.style.width);
+    const height = pageHeight(this);
+    const pageIndex = Number(this.dataset.pdfPage);
+    const slot = this.closest<HTMLElement>('[data-book-slot]');
+    const strip = slot?.parentElement;
+    const slotIndex = strip && slot ? Array.from(strip.children).indexOf(slot) : 0;
+    const translate = parseFloat(strip?.style.transform.match(/translateX\(([-.\d]+)/)?.[1] ?? '0');
+    const x = book() ? slotIndex * viewWidth + translate + (viewWidth - width) / 2 : 0;
+    const y = book()
+      ? (viewHeight - height) / 2
+      : pages()
+          .filter((p) => Number(p.dataset.pdfPage) < pageIndex)
+          .reduce((sum, p) => sum + pageHeight(p) + 8, 0);
+    return rectangle(
+      x * zoom() - el.scrollLeft,
+      y * zoom() - el.scrollTop,
+      width * zoom(),
+      height * zoom()
+    );
+  });
+  return (width: number, height: number, reportSize = true) => {
+    viewWidth = width;
+    viewHeight = height;
+    if (reportSize) resize(width, height);
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -260,7 +314,357 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    jest.restoreAllMocks();
     jest.useRealTimers();
+  });
+
+  it('returns no position and declines moves without a document', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ source: '', ref });
+
+    expect(await ref.current!.getPosition()).toBeNull();
+    expect(await ref.current!.showPoint({ page: 0, point: { x: 0, y: 0 } })).toBe(false);
+    expect(await ref.current!.restorePosition({ page: 0, point: { x: 0, y: 0 }, zoom: 1 })).toBe(
+      false
+    );
+  });
+
+  it('can jump to a precise position from the document load callback', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    let move!: Promise<boolean>;
+    await render({
+      ref,
+      displayMode: 'book',
+      page: 0,
+      onLoadComplete: () => {
+        installPositionGeometry();
+        move = ref.current!.showPoint({ page: 2, point: { x: 200, y: 400 } });
+      },
+    });
+    expect(await move).toBe(true);
+    expect(shownPage()).toBe(2);
+  });
+
+  it('shows a continuous-mode point at the requested inset, including on the current page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 200, y: 400 }, topInset: 50 });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1158);
+    expect(view().scrollLeft).toBe(0);
+    expect(await ref.current!.getPosition()).toEqual({ page: 1, point: { x: 0, y: 450 }, zoom: 1 });
+
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 200, y: 200 } });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1408);
+  });
+
+  it('clamps a continuous move to the document end and rejects a missing page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    const onPageChanged = jest.fn();
+    await render({ ref, onPageChanged });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 2, point: { x: 200, y: 0 } });
+    });
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1816);
+    expect(await ref.current!.getPosition()).toEqual({ page: 2, point: { x: 0, y: 600 }, zoom: 1 });
+    expect(reportedPages(onPageChanged)).toContain(2);
+    expect(await ref.current!.showPoint({ page: 3, point: { x: 0, y: 0 } })).toBe(false);
+    expect(await ref.current!.restorePosition({ page: -1, point: { x: 0, y: 0 }, zoom: 2 })).toBe(
+      false
+    );
+  });
+
+  it('uses the PDF viewport dimensions after page rotation and crop, including fit margins in book mode', async () => {
+    // PDF.js reports the 300 x 100 crop box rotated by 90 degrees as 100 x 300.
+    const page = {
+      view: [50, 80, 350, 180],
+      rotate: 90,
+      getViewport: jest.fn().mockReturnValue({ width: 100, height: 300 }),
+      render: jest.fn().mockReturnValue({ promise: Promise.resolve(), cancel: jest.fn() }),
+      cleanup: jest.fn(),
+    };
+    (pdfjs.getDocument as jest.Mock).mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 2,
+        getPage: jest.fn().mockResolvedValue(page),
+        loadingTask: { destroy: jest.fn() },
+      }),
+    });
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 50, y: 150 } });
+    });
+    expect(await result).toBe(true);
+    expect(shownPage()).toBe(1);
+    expect(await ref.current!.getPosition()).toEqual({
+      page: 1,
+      point: { x: -50, y: 300 },
+      zoom: 1,
+    });
+  });
+
+  it.each(['continuous', 'book'] as const)(
+    'round-trips saved positions with pinch zoom in %s mode',
+    async (displayMode) => {
+      setPageCount(3, 400, 800);
+      const ref = createRef<ExpoPdfMarkupViewRef>();
+      await render({ ref, displayMode });
+      installPositionGeometry();
+      zoomIn();
+      const zoom = (await ref.current!.getPosition())!.zoom;
+      expect(zoom).toBeGreaterThan(2);
+      let result!: Promise<boolean>;
+
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 350, y: 350 }, topInset: 10 });
+      });
+      expect(await result).toBe(true);
+      const original = (await ref.current!.getPosition())!;
+      expect(original.page).toBe(1);
+      expect(original.zoom).toBe(zoom);
+      expect(view().scrollLeft).toBeGreaterThan(0);
+      expect(original.point.y).toBeGreaterThan(350);
+      const { scrollLeft, scrollTop } = view();
+
+      // A horizontally visible point should keep the existing horizontal scroll.
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 350, y: 450 } });
+      });
+      expect(await result).toBe(true);
+      expect(view().scrollLeft).toBeCloseTo(scrollLeft);
+      expect(view().scrollTop).not.toBeCloseTo(scrollTop);
+
+      await act(async () => {
+        result = ref.current!.restorePosition({ page: 0, point: { x: 0, y: 800 }, zoom: 1 });
+      });
+      expect(await result).toBe(true);
+      expect((await ref.current!.getPosition())!.zoom).toBe(1);
+      const saved = JSON.parse(JSON.stringify(original)) as typeof original;
+      await act(async () => {
+        result = ref.current!.restorePosition(saved);
+      });
+      expect(await result).toBe(true);
+      const restored = (await ref.current!.getPosition())!;
+      expect(restored.page).toBe(original.page);
+      expect(restored.zoom).toBe(original.zoom);
+      expect(restored.point.x).toBeCloseTo(original.point.x);
+      expect(restored.point.y).toBeCloseTo(original.point.y);
+      expect(view().scrollLeft).toBeCloseTo(scrollLeft);
+      expect(view().scrollTop).toBeCloseTo(scrollTop);
+    }
+  );
+
+  it('restores a saved position against the new layout after a mode switch and resize', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    const resizeGeometry = installPositionGeometry();
+    let result!: Promise<boolean>;
+    const position = { page: 1, point: { x: 150, y: 600 }, zoom: 2 };
+    await act(async () => {
+      result = ref.current!.restorePosition(position);
+    });
+    expect(await result).toBe(true);
+    expect(await ref.current!.getPosition()).toEqual(position);
+    await render({ ref, displayMode: 'book' });
+    resizeGeometry(500, 400);
+    await act(async () => {
+      result = ref.current!.restorePosition(position);
+    });
+    expect(await result).toBe(true);
+    expect(await ref.current!.getPosition()).toEqual(position);
+  });
+
+  it('waits for the new book layout when zoom exposes scrollbars', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    const resizeGeometry = installPositionGeometry();
+    // The browser's scrollbars appear before ResizeObserver delivers the new content box.
+    resizeGeometry(385, 585, false);
+    const position = { page: 1, point: { x: 100, y: 500 }, zoom: 2 };
+    let move!: Promise<boolean>;
+    const settled = jest.fn();
+    await act(async () => {
+      move = ref.current!.restorePosition(position);
+      void move.then(settled);
+    });
+    expect(settled).not.toHaveBeenCalled();
+    resizeGeometry(385, 585);
+    expect(await move).toBe(true);
+    const saved = (await ref.current!.getPosition())!;
+    expect(saved.page).toBe(position.page);
+    expect(saved.zoom).toBe(position.zoom);
+    expect(saved.point.x).toBeCloseTo(position.point.x);
+    expect(saved.point.y).toBeCloseTo(position.point.y);
+  });
+
+  it('slides to a non-adjacent fit-book page and cancels an interrupted slide', async () => {
+    setPageCount(4, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    let result!: Promise<boolean>;
+    const arrived = jest.fn();
+    const options = { page: 3, point: { x: 200, y: 400 }, animated: true };
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+      void result.then(arrived);
+    });
+    expect(shownPage()).toBe(0);
+    expect(view().querySelector('[data-book-slot="3"]')).not.toBeNull();
+    act(() => jest.advanceTimersByTime(60));
+    expect(arrived).not.toHaveBeenCalled();
+    pointer('pointerdown', 200, 300);
+    expect(await result).toBe(false);
+    pointer('pointercancel', 200, 300);
+    finishAnimations();
+    expect(shownPage()).toBe(0);
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    finishAnimations();
+    expect(await result).toBe(true);
+    expect(shownPage()).toBe(3);
+
+    const saved = await ref.current!.getPosition();
+    await act(async () => {
+      result = ref.current!.restorePosition(
+        { page: 0, point: { x: 0, y: 800 }, zoom: 1 },
+        { animated: true }
+      );
+    });
+    act(() => jest.advanceTimersByTime(60));
+    await act(async () => {
+      expect(await ref.current!.getPosition()).toEqual(saved);
+    });
+    expect(await result).toBe(false);
+    finishAnimations();
+    expect(shownPage()).toBe(3);
+  });
+
+  it('lands immediately in fit-book mode with reduced motion', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    const previous = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+    try {
+      let result!: Promise<boolean>;
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 2, point: { x: 0, y: 600 }, animated: true });
+      });
+      expect(await result).toBe(true);
+      expect(shownPage()).toBe(2);
+    } finally {
+      window.matchMedia = previous;
+    }
+  });
+
+  it('cancels a zoomed book move when the reader turns a page', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref, displayMode: 'book' });
+    installPositionGeometry();
+    zoomIn();
+    let result!: Promise<boolean>;
+    await act(async () => {
+      result = ref.current!.showPoint({ page: 1, point: { x: 300, y: 300 }, animated: true });
+    });
+    act(() => jest.advanceTimersByTime(40));
+    press('ArrowRight');
+    expect(await result).toBe(false);
+    expect(shownPage()).toBe(2);
+    expect((await ref.current!.getPosition())!.zoom).toBe(1);
+  });
+
+  it('settles animated moves only on arrival and resolves false if interrupted by touch, a call or page prop', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+    const options = { page: 2, point: { x: 0, y: 600 }, animated: true };
+    let result!: Promise<boolean>;
+    const arrived = jest.fn();
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+      void result.then(arrived);
+    });
+    expect(arrived).not.toHaveBeenCalled();
+    act(() => jest.advanceTimersByTime(40));
+    expect(view().scrollTop).toBeGreaterThan(0);
+    pointer('pointerdown', 100, 100);
+    expect(await result).toBe(false);
+    const interruptedTop = view().scrollTop;
+    finishAnimations();
+    expect(view().scrollTop).toBe(interruptedTop);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    await ref.current!.getPosition();
+    expect(await result).toBe(false);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    let replacement!: Promise<boolean>;
+    await act(async () => {
+      replacement = ref.current!.showPoint({ page: 0, point: { x: 0, y: 800 } });
+    });
+    expect(await result).toBe(false);
+    expect(await replacement).toBe(true);
+    expect(view().scrollTop).toBe(0);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    await render({ ref, page: 1 });
+    expect(await result).toBe(false);
+
+    await act(async () => {
+      result = ref.current!.showPoint(options);
+    });
+    finishAnimations();
+    expect(await result).toBe(true);
+    expect(view().scrollTop).toBe(1816);
+  });
+
+  it('respects reduced motion for an animated move', async () => {
+    setPageCount(3, 400, 800);
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({ ref });
+    installPositionGeometry();
+    const previous = window.matchMedia;
+    window.matchMedia = jest.fn().mockReturnValue({ matches: true });
+    try {
+      let result!: Promise<boolean>;
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 0, y: 600 }, animated: true });
+      });
+      expect(await result).toBe(true);
+      expect(view().scrollTop).toBe(1008);
+    } finally {
+      window.matchMedia = previous;
+    }
   });
 
   it('swiping left turns to the next page and reports it once', async () => {

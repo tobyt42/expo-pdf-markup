@@ -77,6 +77,12 @@ turned to page 2 without a press. After disabling edge turns, a right-edge tap
 reported page 2 at (579.7, 421.0) without turning. A double-click left the press
 readout unchanged.
 
+## Integration with precise view positioning (#197)
+
+After merging the latest `main`, the combined Jest suite passed 486 tests across
+38 suites. Library and example type checks, formatting and workflow lint checks,
+Kotlin lint, and Swift formatting checks for the merged native files passed.
+
 ## Physical device checks outstanding
 
 - iPhone and iPad: check single and double taps, swipes, pinches, long presses,

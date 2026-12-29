@@ -3,8 +3,10 @@ import type {
   AnnotationMode,
   AnnotationPoint,
   DisplayMode,
+  ExpoPdfMarkupViewRef,
   StampDefinition,
   TextInputRequest,
+  ViewPosition,
 } from '@tobyt/expo-pdf-markup';
 import { useRef, useState } from 'react';
 import {
@@ -93,9 +95,31 @@ export default function PdfScreen({
   const [edgeTapsTurnPages, setEdgeTapsTurnPages] = useState(true);
   const [pagePress, setPagePress] = useState<{ page: number; point: AnnotationPoint } | null>(null);
 
+  const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
+  const [previousPosition, setPreviousPosition] = useState<ViewPosition | null>(null);
+
+  const jumpToPoint = async () => {
+    const view = pdfRef.current;
+    if (!view || !pageReadout) return;
+    const previous = await view.getPosition();
+    const moved = await view.showPoint({
+      page: Math.min(1, pageReadout.pageCount - 1),
+      point: { x: 100, y: 300 },
+      topInset: 24,
+    });
+    if (moved) setPreviousPosition(previous);
+  };
+
+  const returnToPosition = async () => {
+    if (previousPosition && (await pdfRef.current?.restorePosition(previousPosition))) {
+      setPreviousPosition(null);
+    }
+  };
+
   const changeDocument = (id: string) => {
     setPageReadout(null);
     setPagePress(null);
+    setPreviousPosition(null);
     onDocumentChange(id);
   };
 
@@ -128,6 +152,7 @@ export default function PdfScreen({
         <Text style={styles.loading}>Loading PDF...</Text>
       ) : (
         <ExpoPdfMarkupView
+          ref={pdfRef}
           source={pdfPath}
           displayMode={displayMode}
           edgeTapsTurnPages={edgeTapsTurnPages}
@@ -190,6 +215,14 @@ export default function PdfScreen({
             ? `Tapped page ${pagePress.page + 1} at (${pagePress.point.x.toFixed(1)}, ${pagePress.point.y.toFixed(1)})`
             : 'Tap a page in View mode'}
         </Text>
+        <View style={styles.toolbarRow}>
+          <Pressable style={styles.button} disabled={!pageReadout} onPress={jumpToPoint}>
+            <Text style={styles.buttonText}>Jump to point</Text>
+          </Pressable>
+          <Pressable style={styles.button} disabled={!previousPosition} onPress={returnToPosition}>
+            <Text style={styles.buttonText}>Back to position</Text>
+          </Pressable>
+        </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
           {MODES.map(({ label, mode }) => (

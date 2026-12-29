@@ -146,6 +146,7 @@ extension ExpoPdfMarkupView {
   /// `dragOffset` is how far a swipe has already dragged the page, so the slide carries on from there.
   @discardableResult
   func turnBookPage(_ direction: BookTurnDirection, from input: BookTurnInput, dragOffset: CGFloat = 0) -> Bool {
+    cancelPositionMove()
     guard allowsBookTurn(from: input) else {
       springBookPageBack()
       return false
@@ -253,7 +254,7 @@ extension ExpoPdfMarkupView {
     }
   }
 
-  private func finishBookAnimation() {
+  func finishBookAnimation() {
     pdfView.layer.removeAllAnimations()
     bookTurnSnapshot?.removeFromSuperview()
     bookTurnSnapshot = nil

@@ -1,4 +1,6 @@
-import type { ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
+import { createRef } from 'react';
+
+import type { ExpoPdfMarkupViewProps, ExpoPdfMarkupViewRef, ViewPosition } from '../index';
 
 /**
  * Type-level tests — these validate at compile time. If the file compiles, the tests pass.
@@ -81,4 +83,11 @@ it('accepts the page press callback and edge tap toggle', () => {
   // @ts-expect-error: the toggle is boolean
   accept({ source: 'test.pdf', edgeTapsTurnPages: 'false' });
   expect(true).toBe(true);
+});
+
+it('accepts a view ref and a serialisable position', () => {
+  const ref = createRef<ExpoPdfMarkupViewRef>();
+  accept({ source: 'test.pdf', ref });
+  const position: ViewPosition = { page: 1, point: { x: -10, y: 120 }, zoom: 2 };
+  expect(JSON.parse(JSON.stringify(position))).toEqual(position);
 });
