@@ -357,7 +357,7 @@ function PageView({
       deferredAnnotationRef.current = null;
       return false;
     }
-    if (!gesture.moved) return false;
+    if (!gesture.moved && !(e.type === 'pointerup' && !gesture.marker.pressable)) return false;
     deferredAnnotationRef.current = null;
     if (
       deferred.point.x < 0 ||
@@ -1494,8 +1494,13 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       moved: false,
     };
     if (!nearest.movable) return;
-    e.stopPropagation();
-    cancelPointerGesture();
+    if (nearest.pressable) {
+      e.stopPropagation();
+      cancelPointerGesture();
+    } else if (annotationMode !== 'none') {
+      // The page's deferred annotation handler captures its canvas instead.
+      return;
+    }
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -1523,6 +1528,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       gesture.moved = true;
     if (!gesture.marker.movable) return;
     e.stopPropagation();
+    if (gesture.moved) cancelPointerGesture();
     if (gesture.moved)
       setMarkerPreview({ id: gesture.marker.id, point: markerDragPoint(gesture, e) });
   }
@@ -1533,7 +1539,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     const { marker } = gesture;
     gesture.moved ||=
       Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX;
-    if (gesture.moved && !marker.movable) return;
+    if ((gesture.moved && !marker.movable) || (!gesture.moved && !marker.pressable)) return;
     markerGestureRef.current = null;
     setMarkerPreview(null);
     e.stopPropagation();

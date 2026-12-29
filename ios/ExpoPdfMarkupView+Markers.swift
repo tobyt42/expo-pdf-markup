@@ -22,8 +22,8 @@ extension ExpoPdfMarkupView {
     markerLayer?.moveTouch(at: location) ?? .released
   }
 
-  func finishMarkerTouch(at location: CGPoint, commit: Bool) -> Bool {
-    markerLayer?.finishTouch(at: location, commit: commit) ?? false
+  func finishMarkerTouch(at location: CGPoint, commit: Bool, duration: TimeInterval = 0) -> Bool {
+    markerLayer?.finishTouch(at: location, commit: commit, duration: duration) ?? false
   }
 }
 
@@ -204,7 +204,7 @@ enum MarkerTouchChange: Equatable {
     return .moving
   }
 
-  func finishTouch(at location: CGPoint, commit: Bool) -> Bool {
+  func finishTouch(at location: CGPoint, commit: Bool, duration: TimeInterval) -> Bool {
     guard let view, let active = touch, active.document === view.pdfView.document,
           let index = markers.firstIndex(where: { $0.id == active.marker.id }) else {
       touch = nil
@@ -220,7 +220,7 @@ enum MarkerTouchChange: Equatable {
     case .released:
       return false
     case .pending:
-      guard active.marker.pressable == true else { return false }
+      guard active.marker.pressable == true, duration < 0.5 else { return false }
       view.onMarkerPress(["id": active.marker.id])
     case .moving:
       let marker = markers[index]
@@ -255,6 +255,7 @@ enum MarkerTouchChange: Equatable {
 private final class MarkerGestureRecognizer: UIGestureRecognizer {
   weak var owner: ExpoPdfMarkupView?
   private var activeTouch: UITouch?
+  private var startedAt: TimeInterval = 0
 
   override func touchesBegan(_ touches: Set<UITouch>, with _: UIEvent) {
     guard activeTouch == nil, touches.count == 1, let touch = touches.first, let owner,
@@ -264,6 +265,7 @@ private final class MarkerGestureRecognizer: UIGestureRecognizer {
       return
     }
     activeTouch = touch
+    startedAt = touch.timestamp
   }
 
   override func touchesMoved(_ touches: Set<UITouch>, with _: UIEvent) {
@@ -277,7 +279,8 @@ private final class MarkerGestureRecognizer: UIGestureRecognizer {
 
   override func touchesEnded(_ touches: Set<UITouch>, with _: UIEvent) {
     guard let activeTouch, touches.contains(activeTouch), let owner else { return }
-    let consumed = owner.finishMarkerTouch(at: activeTouch.location(in: owner), commit: true)
+    let consumed = owner.finishMarkerTouch(at: activeTouch.location(in: owner), commit: true,
+                                           duration: activeTouch.timestamp - startedAt)
     state = consumed ? .ended : .failed
   }
 

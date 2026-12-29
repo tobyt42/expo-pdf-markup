@@ -364,7 +364,9 @@ class ContinuousPdfView(context: Context) : View(context) {
         val now = SystemClock.uptimeMillis()
         markerPulses.entries.removeAll { now - it.value >= 1000L }
         val animate = markerPulses.isNotEmpty() && animationsEnabled()
-        for (placement in markerPlacements()) {
+        val placements = markerPlacements()
+        markerAccessibility?.viewportChanged(placements)
+        for (placement in placements) {
             val pulse = markerPulses[placement.marker.id]?.let { start ->
                 if (animate) {
                     kotlin.math.sin(
@@ -415,10 +417,13 @@ class ContinuousPdfView(context: Context) : View(context) {
             ) {
                 return@mapNotNull null
             }
-            val scale = page.width / pageWidths[marker.page]
+            val transform = markerPageTransform(marker.page) ?: return@mapNotNull null
+            val layout = pagePositionLayout(marker.page)
+            val scale = layout.renderScale * transform.zoom
+            val content = layout.contentPoint(marker.point)
             val center = AnnotationPoint(
-                page.x + marker.point.x * scale,
-                page.y + page.height - marker.point.y * scale
+                content.x * transform.zoom - transform.panX,
+                content.y * transform.zoom - transform.panY
             )
             if (!center.x.isFinite() || !center.y.isFinite() || !(marker.size * scale).isFinite()) {
                 return@mapNotNull null
@@ -519,15 +524,7 @@ class ContinuousPdfView(context: Context) : View(context) {
                     ?: return false
             val touch = screenToPdfPoint(event.x, event.y, placement.marker.page) ?: return false
             scroller.forceFinished(true)
-            // This down belongs to a distinct marker gesture, so confirm an earlier page tap
-            // and prevent a future ordinary tap from double-tapping across the marker press.
-            pagePressTracker.begin(event.downTime, annotationMode)?.let {
-                onPagePressListener?.invoke(it.page, it.point)
-            }
-            pagePressTracker.cancel()
-            val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-            gestureDetector.onTouchEvent(cancel)
-            cancel.recycle()
+            if (placement.marker.pressable) cancelDocumentTapForMarker(event)
             markerLayer.begin(placement.marker, touch.point)
             markerDown = MotionEvent.obtain(event)
             return true
@@ -549,12 +546,18 @@ class ContinuousPdfView(context: Context) : View(context) {
                 val dy = event.y - down.y
                 val passedSlop = dx * dx + dy * dy > touchSlop * touchSlop
                 val touch = screenToPdfPoint(event.x, event.y, page) ?: return true
+                val wasMoving = markerLayer.isMoving
                 val action = markerLayer.drag(
                     touch.point,
                     passedSlop,
                     pageWidths[page].toFloat(),
                     pageHeights[page].toFloat()
                 )
+                if (action == MarkerDragAction.MOVING &&
+                    !wasMoving
+                ) {
+                    cancelDocumentTapForMarker(down)
+                }
                 if (action == MarkerDragAction.PASS_THROUGH) {
                     markerDown = null
                     handleDocumentTouch(down)
@@ -562,12 +565,14 @@ class ContinuousPdfView(context: Context) : View(context) {
                     return false
                 }
                 if (event.actionMasked == MotionEvent.ACTION_UP) {
-                    val result = if (action == MarkerDragAction.PENDING &&
-                        event.eventTime - down.eventTime >= ViewConfiguration.getLongPressTimeout()
-                    ) {
-                        null
-                    } else {
-                        markerLayer.finish()
+                    val result = markerLayer.finish(
+                        event.eventTime - down.eventTime < ViewConfiguration.getLongPressTimeout()
+                    )
+                    if (result == MarkerGestureResult.PassThrough) {
+                        markerDown = null
+                        handleDocumentTouch(down)
+                        down.recycle()
+                        return false
                     }
                     cancelMarkerGesture()
                     when (result) {
@@ -579,7 +584,7 @@ class ContinuousPdfView(context: Context) : View(context) {
                             result.point
                         )
 
-                        null -> Unit
+                        MarkerGestureResult.PassThrough, null -> Unit
                     }
                     markersChanged()
                 } else if (action == MarkerDragAction.MOVING) {
@@ -599,6 +604,18 @@ class ContinuousPdfView(context: Context) : View(context) {
             MotionEvent.ACTION_CANCEL -> cancelMarkerGesture()
         }
         return true
+    }
+
+    private fun cancelDocumentTapForMarker(event: MotionEvent) {
+        // This down belongs to a distinct marker gesture, so confirm an earlier page tap
+        // and prevent a future ordinary tap from double-tapping across the marker press.
+        pagePressTracker.begin(event.downTime, annotationMode)?.let {
+            onPagePressListener?.invoke(it.page, it.point)
+        }
+        pagePressTracker.cancel()
+        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+        gestureDetector.onTouchEvent(cancel)
+        cancel.recycle()
     }
 
     private fun cancelMarkerGesture() {

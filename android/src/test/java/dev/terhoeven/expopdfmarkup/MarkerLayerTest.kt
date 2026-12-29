@@ -49,6 +49,26 @@ class MarkerLayerTest {
     }
 
     @Test
+    fun movableOnlyMarkerPassesThroughStationaryTouchButClaimsDrag() {
+        val layer = MarkerLayer()
+        layer.load(
+            pressableJson.replace("\"pressable\":true", "\"pressable\":false,\"movable\":true")
+        )
+        val marker = layer.markers(1).single()
+        layer.begin(marker, marker.point)
+        assertEquals(MarkerGestureResult.PassThrough, layer.finish())
+        layer.begin(marker, marker.point)
+        assertEquals(
+            MarkerDragAction.MOVING,
+            layer.drag(AnnotationPoint(50f, 60f), true, 100f, 100f)
+        )
+        assertEquals(
+            MarkerGestureResult.Moved("press", 0, AnnotationPoint(50f, 60f)),
+            layer.finish()
+        )
+    }
+
+    @Test
     fun movingKeepsFingerOffsetClampsToPageAndOnlyCommitsOnRelease() {
         val layer = MarkerLayer()
         layer.load(

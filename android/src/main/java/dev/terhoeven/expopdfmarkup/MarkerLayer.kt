@@ -29,6 +29,7 @@ internal class MarkerLayer {
     private var preview: Marker? = null
 
     val activePage: Int? get() = active?.page
+    val isMoving: Boolean get() = preview != null
 
     fun load(json: String?) {
         if (json == jsonValue) return
@@ -76,7 +77,7 @@ internal class MarkerLayer {
         return MarkerDragAction.MOVING
     }
 
-    fun finish(): MarkerGestureResult? {
+    fun finish(isTap: Boolean = true): MarkerGestureResult? {
         val marker = active ?: return null
         val moved = preview
         cancel()
@@ -84,7 +85,13 @@ internal class MarkerLayer {
             current = current.map { if (it.id == moved.id) moved else it }
             return MarkerGestureResult.Moved(moved.id, moved.page, moved.point)
         }
-        return if (marker.pressable) MarkerGestureResult.Pressed(marker.id) else null
+        return if (!marker.pressable) {
+            MarkerGestureResult.PassThrough
+        } else if (isTap) {
+            MarkerGestureResult.Pressed(marker.id)
+        } else {
+            null
+        }
     }
 
     fun cancel() {
@@ -97,6 +104,7 @@ internal class MarkerLayer {
 internal enum class MarkerDragAction { PENDING, MOVING, PASS_THROUGH }
 
 internal sealed interface MarkerGestureResult {
+    data object PassThrough : MarkerGestureResult
     data class Pressed(val id: String) : MarkerGestureResult
     data class Moved(val id: String, val page: Int, val point: AnnotationPoint) :
         MarkerGestureResult
