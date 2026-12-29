@@ -8,6 +8,9 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let onError = EventDispatcher()
   let onAnnotationsChanged = EventDispatcher()
   let onTextInputRequested = EventDispatcher()
+  var positionMove: PositionMove?
+  var positionFits: [PositionFitLayout: CGFloat] = [:]
+  private let positionTouchObserver = UITapGestureRecognizer(target: nil, action: nil)
 
   /// Draws ink in tiles above each page (see `InkPDFAnnotation`). Held here because
   /// `PDFView.pageOverlayViewProvider` is weak. Typed `AnyObject` because a stored property
@@ -88,6 +91,9 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       inkOverlayProvider = provider
     }
     addSubview(pdfView)
+    positionTouchObserver.delegate = self
+    positionTouchObserver.cancelsTouchesInView = false
+    addGestureRecognizer(positionTouchObserver)
 
     if let scrollView = pdfView.subviews.first(where: { $0 is UIScrollView }) as? UIScrollView {
       scrollView.contentInsetAdjustmentBehavior = .never
@@ -99,6 +105,12 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       name: .PDFViewPageChanged,
       object: pdfView
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handlePositionScaleChanged),
+      name: .PDFViewScaleChanged,
+      object: pdfView
+    )
     // When a text input anywhere lets go of the keyboard, book mode takes the keys back.
     for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(handleTextEditingEnded), name: name, object: nil)
@@ -106,14 +118,20 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   deinit {
+    cancelPositionMove()
     NotificationCenter.default.removeObserver(self)
   }
 
   override func layoutSubviews() {
     super.layoutSubviews()
+    if pdfView.bounds.size != bounds.size {
+      cancelPositionMove()
+      positionFits.removeAll()
+    }
     // Bounds and centre rather than frame: book mode slides pdfView with a transform.
     pdfView.bounds = CGRect(origin: .zero, size: bounds.size)
     pdfView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    rememberPositionFit()
     inkShapeLayer?.frame = bounds
     editingOverlayLayer?.frame = pdfView.documentView?.bounds ?? .zero
     updateEditingOverlay()
@@ -121,6 +139,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
+    if window == nil { cancelPositionMove() }
     claimBookKeyFocus()
   }
 
@@ -142,6 +161,8 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   func loadPdf(from source: String) {
     guard source != currentSource else { return }
+    cancelPositionMove()
+    positionFits.removeAll()
     cancelAreaMarkup()
     currentSource = source
 
@@ -152,6 +173,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     }
 
     pdfView.document = document
+    rememberPositionFit()
     refreshReadOnlyAnnotations()
     let pageCount = document.pageCount
     onLoadComplete(["pageCount": pageCount])
@@ -166,6 +188,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   func goToPage(_ pageIndex: Int) {
+    cancelPositionMove()
     guard let document = pdfView.document else { return }
     guard pageIndex >= 0, pageIndex < document.pageCount else { return }
     guard let page = document.page(at: pageIndex) else { return }
@@ -296,6 +319,8 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   func setDisplayMode(_ mode: String) {
     let normalised = mode == "book" ? "book" : "continuous"
     guard normalised != displayMode else { return }
+    cancelPositionMove()
+    positionFits.removeAll()
     cancelAreaMarkup()
     displayMode = normalised
     applyDisplayMode()
@@ -407,9 +432,22 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     true
   }
 
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive _: UITouch) -> Bool {
+    if gestureRecognizer === positionTouchObserver {
+      cancelPositionMove()
+      return false
+    }
+    return true
+  }
+
   // MARK: - Page change notification
 
+  @objc private func handlePositionScaleChanged() {
+    rememberPositionFit()
+  }
+
   @objc private func handlePageChanged() {
+    rememberPositionFit()
     cancelAreaMarkup()
     guard let document = pdfView.document,
           let currentPage = pdfView.currentPage else { return }
