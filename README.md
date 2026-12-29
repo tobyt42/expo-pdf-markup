@@ -132,6 +132,31 @@ used instead. The callback receives a request object with `mode`, `page`, `point
 `currentText` for edit flows, so you can prefill your own UI when the user taps an existing text
 annotation while the text tool is active.
 
+### Read-only annotation layer
+
+Pass a second serialised annotation set to `readOnlyAnnotations` to show marks beneath the
+editable set, for example when displaying another reader's annotations. Both sets use the same
+`AnnotationsData` format and page coordinates. `readOnlyAnnotationsOpacity` defaults to `1` and
+multiplies each mark's transparency, including highlights and emoji stamps.
+
+```tsx
+<ExpoPdfMarkupView
+  source={pdfPath}
+  annotations={annotations}
+  readOnlyAnnotations={otherAnnotations}
+  readOnlyAnnotationsOpacity={0.4}
+  onAnnotationsChanged={({ nativeEvent }) => setAnnotations(nativeEvent.annotations)}
+/>
+```
+
+All editing tools operate exclusively on `annotations`, and `onAnnotationsChanged` returns
+only that set. IDs may be shared between layers. Duplicate IDs within the read-only set are
+drawn independently. Both props can change while the document is open, including swapping the
+two sets in one render. Pass `undefined` or an empty string to clear the read-only layer;
+unreadable JSON also clears it. These props work on iOS, Android and web in both display modes.
+
+The example app includes a sample read-only layer, a layer swap button and an opacity toggle.
+
 ## Development
 
 This module uses the [Expo Modules API](https://docs.expo.dev/modules/overview/). The `example` directory contains a test app.

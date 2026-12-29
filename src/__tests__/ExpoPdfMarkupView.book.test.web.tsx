@@ -3,7 +3,7 @@ import { act, type ReactNode } from 'react';
 
 import arrayFormSet from '../../fixtures/annotations-v1-array.json';
 import objectFormSet from '../../fixtures/annotations-v1.json';
-import type { ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
+import type { Annotation, ExpoPdfMarkupViewProps } from '../ExpoPdfMarkup.types';
 import ExpoPdfMarkupView from '../ExpoPdfMarkupView.web';
 
 // The repo has no @types/react-dom, so type the small part of react-dom/client used here.
@@ -84,6 +84,7 @@ function setPageCount(numPages: number) {
     loadingTask: { destroy: jest.fn() },
   };
   (pdfjs.getDocument as jest.Mock).mockReturnValue({ promise: Promise.resolve(doc) });
+  return doc;
 }
 
 // ---------------------------------------------------------------------------
@@ -915,6 +916,438 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
 
       expect(press('ArrowRight').defaultPrevented).toBe(false);
       expect(onPageChanged).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('read-only annotations', () => {
+    const setJson = (...annotations: Annotation[]) => JSON.stringify({ version: 1, annotations });
+    const readonly: Annotation = {
+      id: 'shared',
+      type: 'ink',
+      page: 0,
+      color: '#112233',
+      lineWidth: 3,
+      paths: [
+        [
+          { x: 100, y: 200 },
+          { x: 200, y: 200 },
+        ],
+      ],
+    };
+    const editable: Annotation = {
+      id: 'shared',
+      type: 'highlight',
+      page: 0,
+      color: '#445566',
+      alpha: 0.6,
+      bounds: { x: 100, y: 190, width: 100, height: 20 },
+    };
+    type Paint = { kind: string; color: string; alpha: number };
+    let canvasPaints: Map<HTMLCanvasElement, Paint[]>;
+    let canvasPathPoints: Map<HTMLCanvasElement, number[][]>;
+
+    beforeEach(() => {
+      canvasPaints = new Map();
+      canvasPathPoints = new Map();
+      HTMLCanvasElement.prototype.getContext = jest.fn(function (this: HTMLCanvasElement) {
+        const paints: Paint[] = [];
+        const points: number[][] = [];
+        canvasPaints.set(this, paints);
+        canvasPathPoints.set(this, points);
+        const savedAlpha: number[] = [];
+        return {
+          globalAlpha: 1,
+          strokeStyle: '',
+          fillStyle: '',
+          save() {
+            savedAlpha.push(this.globalAlpha);
+          },
+          restore() {
+            this.globalAlpha = savedAlpha.pop()!;
+          },
+          scale: jest.fn(),
+          beginPath: jest.fn(),
+          moveTo(x: number, y: number) {
+            points.push([x, y]);
+          },
+          lineTo(x: number, y: number) {
+            points.push([x, y]);
+          },
+          setLineDash: jest.fn(),
+          stroke() {
+            paints.push({ kind: 'stroke', color: this.strokeStyle, alpha: this.globalAlpha });
+          },
+          fillRect() {
+            paints.push({ kind: 'fillRect', color: this.fillStyle, alpha: this.globalAlpha });
+          },
+          fillText() {
+            paints.push({ kind: 'fillText', color: this.fillStyle, alpha: this.globalAlpha });
+          },
+          strokeRect() {
+            paints.push({ kind: 'strokeRect', color: this.strokeStyle, alpha: this.globalAlpha });
+          },
+        };
+      }) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    });
+
+    function pagePaints(page = 0): Paint[] {
+      // Absolutely positioned canvases are stacked in DOM order.
+      return Array.from(
+        view().querySelectorAll<HTMLCanvasElement>(`[data-pdf-page="${page}"] canvas`)
+      ).flatMap((canvas) => canvasPaints.get(canvas) ?? []);
+    }
+
+    it.each(['continuous', 'book'] as const)(
+      'draws read-only ink beneath editable markup with the same id in %s mode',
+      async (displayMode) => {
+        await render({
+          displayMode,
+          readOnlyAnnotations: setJson(readonly),
+          annotations: setJson(editable),
+          annotationMode: 'move',
+        });
+        expect(pagePaints()).toEqual([
+          { kind: 'stroke', color: '#112233', alpha: 1 },
+          { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+          { kind: 'strokeRect', color: '#0A84FF', alpha: 1 },
+        ]);
+      }
+    );
+
+    it('multiplies per-annotation opacity for every type, preserving duplicate IDs', async () => {
+      const bounds = { x: 100, y: 190, width: 100, height: 20 };
+      const props = {
+        readOnlyAnnotations: setJson(
+          readonly,
+          editable,
+          { id: 'shared', page: 0, type: 'underline', color: '#778899', bounds },
+          { id: 'shared', page: 0, type: 'text', color: '#AABBCC', bounds, contents: 'Note' },
+          {
+            id: 'shared',
+            page: 0,
+            type: 'freeText',
+            color: '#BBCADD',
+            bounds,
+            contents: 'Free text',
+          },
+          { id: 'shared', page: 0, type: 'stamp', color: '#DDEEFF', bounds, text: '🎵' }
+        ),
+        annotations: setJson(editable),
+        onAnnotationsChanged: jest.fn(),
+      };
+      await render({ ...props, readOnlyAnnotationsOpacity: 0.5 });
+      expect(pagePaints()).toEqual([
+        { kind: 'stroke', color: '#112233', alpha: 0.5 },
+        { kind: 'fillRect', color: '#445566', alpha: 0.3 },
+        { kind: 'stroke', color: '#778899', alpha: 0.5 },
+        { kind: 'fillText', color: '#AABBCC', alpha: 0.5 },
+        { kind: 'fillText', color: '#BBCADD', alpha: 0.5 },
+        { kind: 'fillText', color: '#DDEEFF', alpha: 0.5 },
+        { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+      ]);
+      await render({ ...props, readOnlyAnnotationsOpacity: -2 });
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([0, 0, 0, 0, 0, 0, 0.6]);
+      await render({ ...props, readOnlyAnnotationsOpacity: 2 });
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([1, 0.6, 1, 1, 1, 1, 0.6]);
+      await render(props);
+      expect(pagePaints().map((paint) => paint.alpha)).toEqual([1, 0.6, 1, 1, 1, 1, 0.6]);
+      expect(props.onAnnotationsChanged).not.toHaveBeenCalled();
+    });
+
+    it('loads read-only annotation fonts and ignores completion for a superseded set', async () => {
+      let completeFontLoad!: () => void;
+      const fontLoad = jest.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            completeFontLoad = resolve;
+          })
+      );
+      Object.defineProperty(document, 'fonts', { configurable: true, value: { load: fontLoad } });
+      try {
+        await render({
+          readOnlyAnnotations: setJson({
+            id: 'text',
+            page: 0,
+            type: 'text',
+            color: '#AABBCC',
+            bounds: { x: 100, y: 190, width: 100, height: 20 },
+            contents: 'Note',
+            fontFamily: 'CustomFont',
+          }),
+        });
+        expect(fontLoad).toHaveBeenCalledWith('16px CustomFont');
+        await render({ readOnlyAnnotations: setJson(readonly) });
+        completeFontLoad();
+        await flush();
+        expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      } finally {
+        delete (document as { fonts?: unknown }).fonts;
+      }
+    });
+
+    it.each([undefined, '', '{invalid', '{"annotations":[null]}'])(
+      'clears read-only marks for input %s while retaining the editable set',
+      async (readOnlyAnnotations) => {
+        const props = { annotations: setJson(editable), onAnnotationsChanged: jest.fn() };
+        await render({ ...props, readOnlyAnnotations: setJson(readonly) });
+        expect(pagePaints().map((paint) => paint.color)).toEqual(['#112233', '#445566']);
+        await render({ ...props, readOnlyAnnotations });
+        expect(pagePaints()).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.6 }]);
+        expect(props.onAnnotationsChanged).not.toHaveBeenCalled();
+      }
+    );
+
+    const readonlyOnly: Annotation = {
+      ...readonly,
+      id: 'outside',
+      color: '#223344',
+      paths: [
+        [
+          { x: 300, y: 200 },
+          { x: 400, y: 200 },
+        ],
+      ],
+    };
+
+    function editableCanvas(): HTMLCanvasElement {
+      return view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    }
+
+    function emitted(onAnnotationsChanged: jest.Mock): Annotation[] {
+      return JSON.parse(onAnnotationsChanged.mock.calls.at(-1)![0].nativeEvent.annotations)
+        .annotations;
+    }
+
+    it('draws and erases only editable marks, even where layers share an id', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: setJson(readonly, readonlyOnly),
+        annotations: setJson(editable),
+        onAnnotationsChanged,
+      };
+      await render({ ...props, annotationMode: 'ink' });
+      drag(20, 40, 50, editableCanvas());
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        editable,
+        expect.objectContaining({ type: 'ink', page: 0 }),
+      ]);
+      await render({ ...props, annotationMode: 'eraser' });
+      // On the 400px-wide view of a 612pt page, (230, 387) hits only read-only ink.
+      tap(230, 387, editableCanvas());
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+      // (98, 387) hits both layers. The editable highlight is erased.
+      tap(98, 387, editableCanvas());
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(2);
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        expect.objectContaining({ type: 'ink', page: 0 }),
+      ]);
+      expect(
+        pagePaints()
+          .slice(0, 2)
+          .map((paint) => paint.color)
+      ).toEqual(['#112233', '#223344']);
+    });
+
+    it('ignores a read-only move target and completes an editable move across a layer update', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: setJson(readonly, readonlyOnly),
+        annotations: setJson(editable),
+        onAnnotationsChanged,
+        annotationMode: 'move' as const,
+      };
+      await render(props);
+      drag(230, 250, 387, editableCanvas());
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      const canvas = editableCanvas();
+      pointer('pointerdown', 98, 387, canvas);
+      pointer('pointermove', 130, 387, canvas);
+      await render({
+        ...props,
+        readOnlyAnnotations: setJson(readonlyOnly),
+        readOnlyAnnotationsOpacity: 0.3,
+      });
+      expect(editableCanvas()).toBe(canvas);
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      pointer('pointerup', 130, 387, canvas);
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+      const moved = emitted(onAnnotationsChanged);
+      expect(moved).toEqual([expect.objectContaining({ id: editable.id, type: 'highlight' })]);
+      expect((moved[0] as typeof editable).bounds.x).toBeCloseTo(149, 0);
+      expect((moved[0] as typeof editable).bounds.y).toBe(190);
+      expect(pagePaints()[0]).toEqual({ kind: 'stroke', color: '#223344', alpha: 0.3 });
+    });
+
+    it('creates new text at a read-only text and edits an editable text sharing its id', async () => {
+      const editableText: Annotation = {
+        id: 'same-note',
+        type: 'text',
+        page: 0,
+        color: '#112233',
+        contents: 'Editable',
+        bounds: { x: 50, y: 400, width: 100, height: 40 },
+      };
+      const readOnlyText: Annotation = {
+        ...editableText,
+        color: '#445566',
+        contents: 'Read only',
+        bounds: { ...editableText.bounds, x: 300 },
+      };
+      const onAnnotationsChanged = jest.fn();
+      const onTextInputRequested = jest
+        .fn()
+        .mockResolvedValueOnce('New')
+        .mockResolvedValueOnce('Edited');
+      await render({
+        annotations: setJson(editableText),
+        readOnlyAnnotations: setJson(readOnlyText),
+        annotationMode: 'text',
+        onAnnotationsChanged,
+        onTextInputRequested,
+      });
+      tap(230, 243, editableCanvas());
+      await flush();
+      expect(onTextInputRequested).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ mode: 'create', currentText: undefined })
+      );
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        editableText,
+        expect.objectContaining({ type: 'text', contents: 'New' }),
+      ]);
+      tap(65, 243, editableCanvas());
+      await flush();
+      expect(onTextInputRequested).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ mode: 'edit', currentText: 'Editable' })
+      );
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        expect.objectContaining({ id: 'same-note', contents: 'Edited' }),
+        expect.objectContaining({ type: 'text', contents: 'New' }),
+      ]);
+    });
+
+    it('swaps the sets in one update, drawing and editing only the newly editable set', async () => {
+      const onAnnotationsChanged = jest.fn();
+      const props = { annotationMode: 'eraser' as const, onAnnotationsChanged };
+      await render({
+        ...props,
+        annotations: setJson(editable),
+        readOnlyAnnotations: setJson(readonly),
+      });
+      await render({
+        ...props,
+        annotations: setJson(readonly),
+        readOnlyAnnotations: setJson(editable),
+      });
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      expect(pagePaints()).toEqual([
+        { kind: 'fillRect', color: '#445566', alpha: 0.6 },
+        { kind: 'stroke', color: '#112233', alpha: 1 },
+        { kind: 'strokeRect', color: '#0A84FF', alpha: 1 },
+      ]);
+      tap(98, 387, editableCanvas());
+      expect(emitted(onAnnotationsChanged)).toEqual([]);
+      expect(pagePaints()).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.6 }]);
+    });
+
+    it.each([
+      ['ink', 'stroke'],
+      ['highlight', 'strokeRect'],
+      ['underline', 'strokeRect'],
+    ] as const)(
+      'preserves an in-progress %s preview and gesture across read-only changes',
+      async (annotationMode, previewKind) => {
+        const onAnnotationsChanged = jest.fn();
+        const props = { annotationMode, onAnnotationsChanged };
+        await render({ ...props, readOnlyAnnotations: setJson(readonly) });
+        const canvas = editableCanvas();
+        pointer('pointerdown', 20, 40, canvas);
+        pointer('pointermove', 40, 60, canvas);
+        const preview = { kind: previewKind, color: '#FF0000', alpha: 1 };
+        expect(pagePaints()).toContainEqual(preview);
+        await render({ ...props, readOnlyAnnotations: undefined });
+        expect(editableCanvas()).toBe(canvas);
+        expect(pagePaints()).toEqual([preview]);
+        expect(onAnnotationsChanged).not.toHaveBeenCalled();
+        pointer('pointerup', 40, 60, canvas);
+        expect(emitted(onAnnotationsChanged)).toEqual([
+          expect.objectContaining({ type: annotationMode, page: 0 }),
+        ]);
+      }
+    );
+
+    it('updates the layer at the current page with no document reload or zoom/scroll change', async () => {
+      const onPageChanged = jest.fn();
+      const onAnnotationsChanged = jest.fn();
+      const props = { displayMode: 'book' as const, page: 2, onPageChanged, onAnnotationsChanged };
+      await render({ ...props, readOnlyAnnotations: setJson({ ...readonly, page: 2 }) });
+      zoomIn();
+      view().scrollLeft = 100;
+      view().scrollTop = 200;
+      const zoom = (view().firstChild as HTMLElement).style.zoom;
+      const loads = (pdfjs.getDocument as jest.Mock).mock.calls.length;
+      onPageChanged.mockClear();
+      await render({
+        ...props,
+        readOnlyAnnotations: setJson({ ...editable, page: 2 }),
+        readOnlyAnnotationsOpacity: 0.5,
+      });
+      expect(shownPage()).toBe(2);
+      expect((view().firstChild as HTMLElement).style.zoom).toBe(zoom);
+      expect(view().scrollLeft).toBe(100);
+      expect(view().scrollTop).toBe(200);
+      expect(pagePaints(2)).toEqual([{ kind: 'fillRect', color: '#445566', alpha: 0.3 }]);
+      expect((pdfjs.getDocument as jest.Mock).mock.calls.length).toBe(loads);
+      expect(onPageChanged).not.toHaveBeenCalled();
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    });
+
+    it('draws array-form ink supplied before loading and reapplies it to a new source', async () => {
+      const loadedDoc = setPageCount(1);
+      let completeLoad!: () => void;
+      const pending = new Promise<typeof loadedDoc>((resolve) => {
+        completeLoad = () => resolve(loadedDoc);
+      });
+      (pdfjs.getDocument as jest.Mock).mockReturnValueOnce({ promise: pending });
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        readOnlyAnnotations: JSON.stringify({
+          version: 1,
+          annotations: [
+            {
+              ...readonly,
+              paths: [
+                [
+                  [100, 200],
+                  [200, 200],
+                ],
+              ],
+            },
+          ],
+        }),
+        onAnnotationsChanged,
+      };
+      await render(props);
+      expect(pagePaints()).toEqual([]);
+      completeLoad();
+      await flush();
+      expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      const canvas = view().querySelector<HTMLCanvasElement>(
+        '[data-pdf-layer="read-only-annotations"]'
+      )!;
+      expect(canvas.style.pointerEvents).toBe('none');
+      const points = canvasPathPoints.get(canvas)!;
+      expect(points).toHaveLength(2);
+      expect(points[0]![0]).toBeCloseTo(65.36, 2);
+      expect(points[0]![1]).toBeCloseTo(386.93, 2);
+      expect(points[1]![0]).toBeCloseTo(130.72, 2);
+      expect(points[1]![1]).toBeCloseTo(386.93, 2);
+      setPageCount(2);
+      await render({ ...props, source: 'other.pdf' });
+      expect(pagePaints()).toEqual([{ kind: 'stroke', color: '#112233', alpha: 1 }]);
+      expect(pagePaints(1)).toEqual([]);
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
     });
   });
 

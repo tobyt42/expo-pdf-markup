@@ -1,4 +1,8 @@
-import type { AnnotationMode } from '@tobyt/expo-pdf-markup';
+import {
+  parseAnnotations,
+  type AnnotationMode,
+  type AnnotationsData,
+} from '@tobyt/expo-pdf-markup';
 import { Asset } from 'expo-asset';
 import { useFonts } from 'expo-font';
 import { useEffect, useState } from 'react';
@@ -9,6 +13,57 @@ import AnnotationsScreen from './screens/AnnotationsScreen';
 import PdfScreen, { type SampleDocument } from './screens/PdfScreen';
 
 const EMPTY_ANNOTATIONS = JSON.stringify({ version: 1, annotations: [] });
+
+const READ_ONLY_SAMPLE: AnnotationsData = {
+  version: 1,
+  annotations: [
+    {
+      id: 'sample-ink',
+      type: 'ink',
+      page: 0,
+      color: '#CC0000',
+      lineWidth: 12,
+      paths: [
+        [
+          { x: 60, y: 650 },
+          { x: 400, y: 650 },
+        ],
+      ],
+    },
+    {
+      id: 'sample-highlight',
+      type: 'highlight',
+      page: 0,
+      color: '#FFFF00',
+      alpha: 0.4,
+      bounds: { x: 60, y: 590, width: 140, height: 28 },
+    },
+    {
+      id: 'sample-underline',
+      type: 'underline',
+      page: 0,
+      color: '#008800',
+      bounds: { x: 220, y: 590, width: 140, height: 28 },
+    },
+    {
+      id: 'sample-text',
+      type: 'text',
+      page: 0,
+      color: '#0000CC',
+      bounds: { x: 60, y: 520, width: 180, height: 42 },
+      contents: 'Sample text',
+      fontSize: 24,
+    },
+    {
+      id: 'sample-emoji',
+      type: 'stamp',
+      page: 0,
+      color: '#000000',
+      bounds: { x: 270, y: 512, width: 48, height: 48 },
+      text: '🎵',
+    },
+  ],
+};
 
 // Book controls: scripts/generate_sample_pdfs.py.
 // Annotation controls: scripts/generate_annotation_pdfs.py.
@@ -40,6 +95,9 @@ export default function App() {
   const [annotationMode, setAnnotationMode] = useState<AnnotationMode>('none');
   const [annotationColor, setAnnotationColor] = useState('#FF0000');
   const [annotations, setAnnotations] = useState(EMPTY_ANNOTATIONS);
+  const [readOnlyAnnotations, setReadOnlyAnnotations] = useState(EMPTY_ANNOTATIONS);
+  const [readOnlyAnnotationsOpacity, setReadOnlyAnnotationsOpacity] = useState(1);
+  const hasReadOnlyAnnotations = parseAnnotations(readOnlyAnnotations).annotations.length > 0;
 
   const [stack, setStack] = useState<ScreenName[]>(['pdf']);
   const push = (name: ScreenName) => setStack((s) => [...s, name]);
@@ -66,6 +124,7 @@ export default function App() {
     if (id === documentId) return;
     // Annotations belong to a document, so the new one starts with none.
     setAnnotations(EMPTY_ANNOTATIONS);
+    setReadOnlyAnnotations(EMPTY_ANNOTATIONS);
     setPdfPath(null);
     setDocumentId(id);
   };
@@ -80,6 +139,21 @@ export default function App() {
           documentId={documentId}
           onDocumentChange={changeDocument}
           annotations={annotations}
+          readOnlyAnnotations={readOnlyAnnotations}
+          readOnlyAnnotationsOpacity={readOnlyAnnotationsOpacity}
+          hasReadOnlyAnnotations={hasReadOnlyAnnotations}
+          onToggleReadOnlySample={() =>
+            setReadOnlyAnnotations(
+              hasReadOnlyAnnotations ? EMPTY_ANNOTATIONS : JSON.stringify(READ_ONLY_SAMPLE)
+            )
+          }
+          onSwapAnnotationLayers={() => {
+            setAnnotations(readOnlyAnnotations);
+            setReadOnlyAnnotations(annotations);
+          }}
+          onToggleReadOnlyOpacity={() =>
+            setReadOnlyAnnotationsOpacity((value) => (value === 1 ? 0.3 : 1))
+          }
           annotationMode={annotationMode}
           annotationColor={annotationColor}
           onAnnotationsChanged={setAnnotations}
