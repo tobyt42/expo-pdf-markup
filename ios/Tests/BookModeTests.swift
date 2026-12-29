@@ -265,9 +265,14 @@ final class BookModeTests: XCTestCase {
   }
 
   private func waitForAnimations() {
-    let settled = expectation(description: "animations settle")
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { settled.fulfill() }
-    wait(for: [settled], timeout: 2)
+    let settled = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+      self.view.pdfView.transform == .identity &&
+        (self.view.pdfView.layer.animationKeys()?.isEmpty ?? true) &&
+        self.view.bookTurnSnapshot == nil
+    }, object: nil)
+    settled.expectationDescription = "book animations settle"
+    // PDFKit and animation completions can be delayed on a busy simulator.
+    wait(for: [settled], timeout: 60)
   }
 
   func testAnimatedTurnSlidesAndSettlesOnTheNewPage() throws {
