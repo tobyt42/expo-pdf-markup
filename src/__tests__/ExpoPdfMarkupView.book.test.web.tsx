@@ -485,6 +485,49 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'labelled' } });
   });
 
+  it('passes a stationary movable-only marker tap to edge navigation and the eraser', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerMoved = jest.fn();
+    const onMarkerPress = jest.fn();
+    const onAnnotationsChanged = jest.fn();
+    const markers = JSON.stringify({
+      version: 1,
+      markers: [{ id: 'move', page: 0, point: { x: 360, y: 300 }, color: '#333', movable: true }],
+    });
+    const props = { markers, onMarkerMoved, onMarkerPress, onAnnotationsChanged };
+    await render({ ...props, displayMode: 'book' });
+    installPositionGeometry();
+    tap(360, 300);
+    expect(shownPage()).toBe(1);
+    await render({
+      ...props,
+      displayMode: 'book',
+      page: 0,
+      annotationMode: 'eraser',
+      annotations: JSON.stringify({
+        version: 1,
+        annotations: [
+          {
+            id: 'highlight',
+            page: 0,
+            type: 'highlight',
+            color: '#ff0',
+            alpha: 0.5,
+            bounds: { x: 340, y: 280, width: 40, height: 40 },
+          },
+        ],
+      }),
+    });
+    const canvas = view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    tap(360, 300, canvas);
+    expect(
+      JSON.parse(onAnnotationsChanged.mock.calls[0]![0].nativeEvent.annotations).annotations
+    ).toEqual([]);
+    drag(360, 300, 300, canvas);
+    expect(onMarkerMoved).toHaveBeenCalledTimes(1);
+    expect(onMarkerPress).not.toHaveBeenCalled();
+  });
+
   it('moves a marker within its page, reports once on release, and restores a cancelled drag', async () => {
     setPageCount(2, 400, 600);
     const onMarkerMoved = jest.fn();

@@ -60,16 +60,17 @@ struct MarkerModel: Decodable, Equatable {
           let entries = root["markers"] as? [Any] else { return [] }
     let decoder = JSONDecoder()
     var result: [MarkerModel] = []
+    var seen = Set<String>()
     // Decode entries independently so one malformed marker can't clear the rest of the set.
-    for entry in entries {
+    for entry in entries.reversed() {
       guard let object = entry as? [String: Any],
             let data = try? JSONSerialization.data(withJSONObject: object),
             let marker = try? decoder.decode(MarkerModel.self, from: data),
             marker.page >= 0, !marker.id.isEmpty, !marker.color.isEmpty,
             marker.point.x.isFinite, marker.point.y.isFinite else { continue }
-      result.removeAll { $0.id == marker.id }
+      guard seen.insert(marker.id).inserted else { continue }
       result.append(marker)
     }
-    return result
+    return Array(result.reversed())
   }
 }

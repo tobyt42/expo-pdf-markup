@@ -19,6 +19,20 @@ internal class MarkerAccessibility(
 ) : ExploreByTouchHelper(host) {
     private val ids = mutableMapOf<String, Int>()
     private var nextId = 1
+    private var previousBounds = emptyList<Pair<String, Rect>>()
+
+    /** Notify the accessibility service when the drawing's virtual nodes have moved. */
+    fun viewportChanged(current: List<MarkerPlacement>) {
+        val viewport = Rect(0, 0, host.width, host.height)
+        val visibleBounds = current.filter {
+            it.marker.pressable ||
+                !it.marker.accessibilityLabel.isNullOrEmpty()
+        }
+            .map { it.marker.id to bounds(it) }.filter { Rect.intersects(it.second, viewport) }
+        if (visibleBounds == previousBounds) return
+        previousBounds = visibleBounds
+        invalidateRoot()
+    }
 
     init {
         ViewCompat.setAccessibilityDelegate(host, this)

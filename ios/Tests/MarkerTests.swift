@@ -23,6 +23,22 @@ final class MarkerTests: XCTestCase {
     XCTAssertEqual(try view.pdfView.document?.index(for: XCTUnwrap(view.pdfView.currentPage)), 1)
   }
 
+  @MainActor func testStationaryLongPressDoesNotActivateMarker() throws {
+    let (view, window) = try showPage()
+    defer { window.isHidden = true }
+    let page = try XCTUnwrap(view.pdfView.currentPage)
+    let center = screenPoint(CGPoint(x: 400, y: 500), page: page, in: view)
+    var presses = 0
+    view.onMarkerPress.onEventSent = { _ in presses += 1 }
+    try view.loadMarkers(from: json([marker("press", x: 400, y: 500)]))
+    XCTAssertTrue(view.beginMarkerTouch(at: center))
+    XCTAssertFalse(view.finishMarkerTouch(at: center, commit: true, duration: 0.6))
+    XCTAssertEqual(presses, 0)
+    XCTAssertTrue(view.beginMarkerTouch(at: center))
+    XCTAssertTrue(view.finishMarkerTouch(at: center, commit: true, duration: 0.1))
+    XCTAssertEqual(presses, 1)
+  }
+
   @MainActor func testSmallestZoomAndOverlappingMarkersUseNearestCenter() throws {
     let (view, window) = try showPage()
     defer { window.isHidden = true }
