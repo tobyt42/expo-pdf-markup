@@ -1,5 +1,33 @@
 # @tobyt/expo-pdf-markup
 
+## 2.2.0
+
+### Minor Changes
+
+- 6d76295: Place your own markers on PDF pages, for example to build links between pages or movable flags.
+
+  - Pass serialised `MarkersData` to the new `markers` prop. Each marker has a colour and can have an icon or short text, a label and an `accessibilityLabel`.
+  - Set `pressable` or `movable` on a marker, then handle `onMarkerPress` and `onMarkerMoved`.
+  - Call `pulseMarker(id)` on the view ref to highlight a marker for about a second.
+
+  Markers are drawn above annotations and are kept separate from them, so they are never included in `onAnnotationsChanged`.
+
+- a14a9aa: Respond to taps on a PDF page with the new `onPagePress` callback, for example to show or hide your toolbar. It fires for single taps when `annotationMode` is `"none"`, and gives you the zero-based page index and the tapped point in visible-page PDF coordinates.
+
+  In book mode, taps near the left and right edges still turn pages by default. Set the new `edgeTapsTurnPages` prop to `false` to receive those taps through `onPagePress` instead; swipes and hardware keys still turn pages.
+
+- 1d0f4bb: Jump to an exact point in a PDF, and save the reader's position to restore later. `ExpoPdfMarkupView` now accepts a `ref` (`ExpoPdfMarkupViewRef`) with these methods, in both continuous and book mode:
+
+  - `showPoint({ page, point })` brings a point on a page into view and keeps the current zoom.
+  - `getPosition()` returns the current page, point and relative zoom as a `ViewPosition`, which you can store as JSON.
+  - `restorePosition(position)` returns to a saved position and zoom as closely as the layout allows.
+
+  If you use these methods, avoid copying the page from `onPageChanged` back into the `page` prop: on Android and web this scrolls to the top of the page and can undo the move.
+
+- 4878224: Show a second set of annotations that can't be edited, for example another reader's notes, beneath the user's own. Pass it to the new `readOnlyAnnotations` prop in the same format as `annotations`, and use `readOnlyAnnotationsOpacity` (0 to 1, default 1) to fade it.
+
+  The editing tools and `onAnnotationsChanged` only ever affect the editable `annotations` set. You can change both new props while a document is open.
+
 ## 2.1.1
 
 ### Patch Changes
