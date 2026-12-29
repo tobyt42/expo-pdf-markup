@@ -138,6 +138,8 @@ final class InkPageOverlayView: UIView {
   static let tilePixels: CGFloat = 512
 
   private weak var page: PDFPage?
+  private let readOnlyLayer: ReadOnlyAnnotationLayer
+  private var hiddenEditableAnnotations: [PDFAnnotation] = []
   private var registeredPage: ObjectIdentifier?
   private var reloadScheduled = false
   private let painter = InkTilePainter()
@@ -153,8 +155,9 @@ final class InkPageOverlayView: UIView {
     Array(tiles.values)
   }
 
-  init(page: PDFPage) {
+  init(page: PDFPage, readOnlyLayer: ReadOnlyAnnotationLayer) {
     self.page = page
+    self.readOnlyLayer = readOnlyLayer
     super.init(frame: .zero)
     isOpaque = false
     backgroundColor = .clear
@@ -173,6 +176,9 @@ final class InkPageOverlayView: UIView {
   deinit {
     NotificationCenter.default.removeObserver(self)
     if let registeredPage { InkOverlayRegistry.shared.remove(registeredPage) }
+    for annotation in hiddenEditableAnnotations {
+      _ = readOnlyLayer.restoreNativeAppearance(annotation)
+    }
   }
 
   /// Marks this overlay as drawing its page's ink, so PDFKit's live view leaves it out.
@@ -187,6 +193,7 @@ final class InkPageOverlayView: UIView {
     guard let registeredPage else { return }
     InkOverlayRegistry.shared.remove(registeredPage)
     self.registeredPage = nil
+    restoreEditableAnnotations()
   }
 
   /// Re-reads the page's ink and redraws the tiles where it changed. Call on the main thread
@@ -210,6 +217,11 @@ final class InkPageOverlayView: UIView {
     }
     strokesByAnnotation = byAnnotation
     painter.strokes = strokes
+    if reloadAnnotationContent() {
+      // The layer contents (including opacity) changed. Repaint existing tiles;
+      // updateTiles creates/removes tiles only where the new geometry needs them.
+      tiles.values.forEach { $0.setNeedsDisplay() }
+    }
 
     let pageBox = page?.bounds(for: .cropBox) ?? .zero
     if painter.pageBox != pageBox || painter.overlaySize != bounds.size {
@@ -225,6 +237,72 @@ final class InkPageOverlayView: UIView {
     updateTiles()
   }
 
+  /// Draw other types along with ink only on pages that have read-only annotations.
+  /// This puts the entire editable set above read-only ink without relying on PDFKit's
+  /// internal annotation layer hierarchy.
+  private func reloadAnnotationContent() -> Bool {
+    guard let page, let document = page.document else { return false }
+    let pageIndex = document.index(for: page)
+    let readOnly = readOnlyLayer.annotationsByPage[pageIndex] ?? []
+    guard registeredPage != nil, !readOnly.isEmpty, readOnlyLayer.opacity > 0 else {
+      let hadContent = painter.annotationContent != nil
+      painter.annotationContent = nil
+      restoreEditableAnnotations()
+      return hadContent
+    }
+
+    let editable = page.annotations.compactMap { annotation -> (PDFAnnotation, AnnotationModel)? in
+      guard !(annotation is InkPDFAnnotation), readOnlyLayer.isVisibleEditable(annotation),
+            let model = AnnotationSerializer.toModel(from: annotation, page: pageIndex) else { return nil }
+      return (annotation, model)
+    }
+    let editableAnnotations = editable.map(\.0)
+    let models = editable.map(\.1)
+    let coordinates = AnnotationCoordinates(page: page)
+    if let current = painter.annotationContent,
+       current.readOnly == readOnly, current.editable == models,
+       current.coordinates.nativeToVisible == coordinates.nativeToVisible,
+       current.coordinates.visibleBounds == coordinates.visibleBounds {
+      hideEditableAnnotations(editableAnnotations)
+      let opacityChanged = current.opacity != readOnlyLayer.opacity
+      current.opacity = readOnlyLayer.opacity
+      return opacityChanged
+    }
+
+    painter.annotationContent = AnnotationOverlayContent(coordinates: coordinates, readOnly: readOnly,
+                                                         editable: models, opacity: readOnlyLayer.opacity)
+    if painter.annotationContent != nil {
+      hideEditableAnnotations(editableAnnotations)
+    } else {
+      restoreEditableAnnotations()
+    }
+    return true
+  }
+
+  /// Keep live PDFAnnotations for editing, and suppress only the appearances we draw
+  /// in our tiles. Restore any suppressed object exactly when the page leaves this mode.
+  private func hideEditableAnnotations(_ annotations: [PDFAnnotation]) {
+    let previousIDs = Set(hiddenEditableAnnotations.map(ObjectIdentifier.init))
+    let nextIDs = Set(annotations.map(ObjectIdentifier.init))
+    let removed = hiddenEditableAnnotations.filter { !nextIDs.contains(ObjectIdentifier($0)) }
+    let added = annotations.filter { !previousIDs.contains(ObjectIdentifier($0)) }
+    var visibilityChanged = false
+    for annotation in removed {
+      visibilityChanged = readOnlyLayer.restoreNativeAppearance(annotation) || visibilityChanged
+    }
+    for annotation in added {
+      visibilityChanged = readOnlyLayer.suppressNativeAppearance(annotation) || visibilityChanged
+    }
+    hiddenEditableAnnotations = annotations
+    if visibilityChanged, let page {
+      observedPDFView?.annotationsChanged(on: page)
+    }
+  }
+
+  private func restoreEditableAnnotations() {
+    hideEditableAnnotations([])
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     if painter.overlaySize != bounds.size {
@@ -237,6 +315,9 @@ final class InkPageOverlayView: UIView {
   override func didMoveToWindow() {
     super.didMoveToWindow()
     observeViewport()
+    if !hiddenEditableAnnotations.isEmpty, let page {
+      observedPDFView?.annotationsChanged(on: page)
+    }
     updateTiles()
   }
 
@@ -286,7 +367,7 @@ final class InkPageOverlayView: UIView {
   /// plus a row of tiles for each further page on screen: for example about 32 MiB for a
   /// 402 x 874 pt view on a 3x screen. Tiles without ink aren't created.
   func updateTiles() {
-    guard let window, !isHidden, bounds.width > 0, bounds.height > 0, !painter.strokes.isEmpty else {
+    guard let window, !isHidden, bounds.width > 0, bounds.height > 0, painter.hasContent else {
       removeAllTiles()
       return
     }
@@ -310,8 +391,8 @@ final class InkPageOverlayView: UIView {
       return
     }
     var wanted = Set<InkTileKey>()
-    for stroke in painter.strokes {
-      let area = painter.overlayRect(ofPageRect: stroke.paintedBounds).intersection(visible)
+    for paintedBounds in painter.paintedBounds {
+      let area = painter.overlayRect(ofPageRect: paintedBounds).intersection(visible)
       guard !area.isNull, !area.isEmpty else { continue }
       for row in Int(floor(area.minY / side)) ... Int(floor((area.maxY - 0.001) / side)) {
         for column in Int(floor(area.minX / side)) ... Int(floor((area.maxX - 0.001) / side)) {
@@ -364,6 +445,16 @@ private struct InkTileKey: Hashable {
 /// layers displayed on the main thread.
 private final class InkTilePainter: NSObject, CALayerDelegate {
   var strokes: [InkStroke] = []
+  var annotationContent: AnnotationOverlayContent?
+
+  var hasContent: Bool {
+    !strokes.isEmpty || annotationContent != nil
+  }
+
+  var paintedBounds: [CGRect] {
+    strokes.map(\.paintedBounds) + (annotationContent?.nativeBounds ?? [])
+  }
+
   /// The page's crop box in native page points. PDFKit sizes a page's overlay view to the
   /// unrotated crop box, with y down, and turns the view itself for the page's rotation, so
   /// the overlay's own coordinates are the crop box flipped and scaled, in every display mode.
@@ -388,12 +479,13 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
   }
 
   func draw(_ layer: CALayer, in context: CGContext) {
-    guard !strokes.isEmpty, pageBox.width > 0, pageBox.height > 0 else { return }
+    guard hasContent, pageBox.width > 0, pageBox.height > 0 else { return }
     let toOverlay = pageToOverlay
     let tileInPage = layer.frame.applying(toOverlay.inverted())
     context.saveGState()
     context.translateBy(x: -layer.frame.minX, y: -layer.frame.minY)
     context.concatenate(toOverlay)
+    annotationContent?.draw(in: context, tileInPage: tileInPage)
     context.setLineCap(.round)
     context.setLineJoin(.round)
     for stroke in strokes where stroke.mayPaint(in: tileInPage) {
@@ -409,9 +501,14 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
 @available(iOS 16.0, *)
 final class InkOverlayProvider: NSObject, PDFPageOverlayViewProvider {
   private let overlays = NSHashTable<InkPageOverlayView>.weakObjects()
+  private let readOnlyLayer: ReadOnlyAnnotationLayer
+
+  init(readOnlyLayer: ReadOnlyAnnotationLayer) {
+    self.readOnlyLayer = readOnlyLayer
+  }
 
   func pdfView(_: PDFView, overlayViewFor page: PDFPage) -> UIView? {
-    let overlay = InkPageOverlayView(page: page)
+    let overlay = InkPageOverlayView(page: page, readOnlyLayer: readOnlyLayer)
     overlays.add(overlay)
     return overlay
   }
