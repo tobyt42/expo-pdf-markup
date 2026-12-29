@@ -32,6 +32,14 @@ public class ExpoPdfMarkupModule: Module {
         view.loadAnnotations(from: json)
       }
 
+      Prop("readOnlyAnnotations") { (view: ExpoPdfMarkupView, json: String?) in
+        view.loadReadOnlyAnnotations(from: json)
+      }
+
+      Prop("readOnlyAnnotationsOpacity") { (view: ExpoPdfMarkupView, opacity: Double?) in
+        view.setReadOnlyAnnotationsOpacity(CGFloat(opacity ?? 1))
+      }
+
       Prop("displayMode") { (view: ExpoPdfMarkupView, mode: String?) in
         view.setDisplayMode(mode ?? "continuous")
       }

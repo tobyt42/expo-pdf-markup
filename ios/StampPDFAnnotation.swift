@@ -6,6 +6,8 @@ import UIKit
 /// convention in `AnnotationSerializer`, so this subclass stays a pure rendering concern. The
 /// `_color` key (already tagged by `tagAsModuleManaged`) is reused here as the glyph's fill color.
 final class StampPDFAnnotation: PDFAnnotation {
+  var drawingOpacity: CGFloat = 1
+
   private static let textKey = PDFAnnotationKey(rawValue: "_stampText")
   private static let colorKey = PDFAnnotationKey(rawValue: "_color")
 
@@ -53,6 +55,7 @@ final class StampPDFAnnotation: PDFAnnotation {
     let visibleBounds = contentBounds.applying(coordinates.nativeToVisible)
     context.saveGState()
     coordinates.prepareForDrawing(in: context, annotationBounds: bounds)
+    if drawingOpacity != 1 { context.setAlpha(drawingOpacity) }
     context.draw(cgImage, in: visibleBounds)
     context.restoreGState()
   }

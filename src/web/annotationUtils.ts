@@ -249,6 +249,7 @@ export function drawAnnotationsOnCanvas(
   pageIndex: number,
   meta: PdfPageMeta,
   options: {
+    opacity?: number;
     highlightAnnotations?: boolean;
     highlightColor?: string;
     previewAnnotationId?: string | null;
@@ -265,6 +266,9 @@ export function drawAnnotationsOnCanvas(
     )
     .filter((annotation) => annotation.page === pageIndex);
 
+  const opacity = options.opacity ?? 1;
+  ctx.save();
+  ctx.globalAlpha = opacity;
   for (const annotation of pageAnnotations) {
     switch (annotation.type) {
       case 'ink': {
@@ -294,7 +298,7 @@ export function drawAnnotationsOnCanvas(
         if (!bounds) break;
         const rect = pdfBoundsToCanvas(bounds, scale, pdfHeight);
         ctx.save();
-        ctx.globalAlpha = annotation.alpha ?? 0.5;
+        ctx.globalAlpha = (annotation.alpha ?? 0.5) * opacity;
         ctx.fillStyle = annotation.color;
         ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
         ctx.restore();
@@ -347,6 +351,8 @@ export function drawAnnotationsOnCanvas(
     }
   }
 
+  ctx.restore();
+
   if (!options.highlightAnnotations) {
     return;
   }
@@ -368,14 +374,65 @@ export function drawAnnotationsOnCanvas(
 // Serialization
 // ---------------------------------------------------------------------------
 
+/** Validate values consumed by canvas and font rendering. The public parser already
+ * normalizes malformed ink points; keep that tolerance for array-form paths. */
+function hasReadableAppearance(annotation: Annotation): boolean {
+  if (!annotation || typeof annotation !== 'object' || typeof annotation.color !== 'string') {
+    return false;
+  }
+
+  const optionalNumber = (value: unknown) =>
+    value == null || (typeof value === 'number' && Number.isFinite(value));
+  const optionalString = (value: unknown) => value == null || typeof value === 'string';
+  if (annotation.type === 'ink') {
+    return (
+      (annotation.paths == null || Array.isArray(annotation.paths)) &&
+      optionalNumber(annotation.lineWidth)
+    );
+  }
+
+  const bounds = annotation.bounds;
+  if (
+    bounds != null &&
+    ![bounds.x, bounds.y, bounds.width, bounds.height].every(
+      (value) => typeof value === 'number' && Number.isFinite(value)
+    )
+  ) {
+    return false;
+  }
+  switch (annotation.type) {
+    case 'highlight':
+      return optionalNumber(annotation.alpha);
+    case 'text':
+    case 'freeText':
+      return (
+        optionalNumber(annotation.fontSize) &&
+        optionalString(annotation.fontFamily) &&
+        optionalString(annotation.contents)
+      );
+    case 'stamp':
+      return optionalString(annotation.text);
+    default:
+      return true;
+  }
+}
+
 /** Forgiving variant of the public parser: malformed input becomes an empty set. */
-export function parseAnnotationsOrEmpty(json?: string): AnnotationsData {
+export function parseAnnotationsOrEmpty(
+  json?: string,
+  { preserveDuplicateIds = false }: { preserveDuplicateIds?: boolean } = {}
+): AnnotationsData {
   if (!json) return { version: 1, annotations: [] };
   let data: AnnotationsData;
   try {
     data = parseAnnotations(json);
   } catch {
     return { version: 1, annotations: [] };
+  }
+  if (preserveDuplicateIds) {
+    // A read-only set can be supplied independently of the editable one. An unreadable
+    // annotation set must not throw during rendering or partially replace the previous layer.
+    return data.annotations.every(hasReadableAppearance) ? data : { version: 1, annotations: [] };
   }
   // Deduplicate by id — last wins
   const seen = new Map<string, Annotation>();

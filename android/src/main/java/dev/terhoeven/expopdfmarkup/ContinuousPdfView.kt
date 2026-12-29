@@ -95,11 +95,15 @@ class ContinuousPdfView(context: Context) : View(context) {
     )? = null
 
     // Annotation state
-    var annotations: List<AnnotationModel> = emptyList()
-        set(value) {
-            field = value
-            invalidate()
-        }
+    private val layers =
+        AnnotationLayers({ onAnnotationsChangedListener?.invoke(it) }, { invalidate() })
+    var inkPointFormat: InkPointFormat by layers::inkPointFormat
+
+    fun loadAnnotations(json: String?) = layers.loadEditable(json)
+
+    fun loadReadOnlyAnnotations(json: String?) = layers.loadReadOnly(json)
+
+    fun setReadOnlyAnnotationsOpacity(value: Double?) = layers.setReadOnlyOpacity(value)
     var annotationMode: String = "none"
         set(value) {
             if (field == value) return
@@ -116,7 +120,7 @@ class ContinuousPdfView(context: Context) : View(context) {
                 dragCurrentPoint = null
             }
             if (value != "move") {
-                clearMovePreview()
+                layers.cancelMove()
             }
             invalidate()
         }
@@ -125,7 +129,7 @@ class ContinuousPdfView(context: Context) : View(context) {
     var annotationFontFamily: String? = null
     var stampText: String? = null
     var stampSize: Float = 48f
-    var onAnnotationsChangedListener: (() -> Unit)? = null
+    var onAnnotationsChangedListener: ((String) -> Unit)? = null
 
     // Ink drawing state
     private var currentInkPoints = mutableListOf<AnnotationPoint>()
@@ -136,11 +140,6 @@ class ContinuousPdfView(context: Context) : View(context) {
     private var dragStartPoint: AnnotationPoint? = null
     private var dragCurrentPoint: AnnotationPoint? = null
     private var isDragging = false
-
-    // Move mode state
-    private var movingAnnotation: AnnotationModel? = null
-    private var movingPreviewAnnotation: AnnotationModel? = null
-    private var moveStartPdfPoint: AnnotationPoint? = null
 
     // Text mode callback
     var onTextInputRequested: (
@@ -231,20 +230,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         super.onDraw(canvas)
         if (pageBitmaps.isEmpty()) return
 
-        val renderedAnnotations =
-            if (movingAnnotation != null && movingPreviewAnnotation != null) {
-                annotations.map { annotation ->
-                    if (annotation.id ==
-                        movingAnnotation!!.id
-                    ) {
-                        movingPreviewAnnotation!!
-                    } else {
-                        annotation
-                    }
-                }
-            } else {
-                annotations
-            }
+        val renderedAnnotations = layers.renderedEditable
 
         if (isBookMode) {
             drawBookPages(canvas, renderedAnnotations)
@@ -309,6 +295,16 @@ class ContinuousPdfView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(pageXOffsets[i], 0f)
         canvas.drawBitmap(pageBitmaps[i], 0f, pageYOffsets[i], null)
+        AnnotationRenderer.drawAnnotations(
+            canvas,
+            layers.readOnly,
+            i,
+            pageYOffsets[i],
+            renderScales[i],
+            pageHeights[i],
+            context,
+            opacity = layers.readOnlyOpacity
+        )
         AnnotationRenderer.drawAnnotations(
             canvas,
             renderedAnnotations,
@@ -464,7 +460,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         isDragging = false
         dragStartPoint = null
         dragCurrentPoint = null
-        clearMovePreview()
+        layers.cancelMove()
         scroller.forceFinished(true)
         slideAnimator?.end()
         isBookSwiping = false
@@ -668,8 +664,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             paths = listOf(pdfPoints),
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Highlight/Underline drag mode ---
@@ -736,65 +731,34 @@ class ContinuousPdfView(context: Context) : View(context) {
             bounds = AnnotationBounds(left, bottom, w, h),
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Eraser mode ---
 
     private fun handleEraserTap(event: MotionEvent) {
         val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
-        val hit = AnnotationHitTester.hitTest(pdfTouch.point, annotations, pdfTouch.pageIndex)
-        if (hit != null) {
-            annotations = annotations.filter { it.id != hit.id }
-            onAnnotationsChangedListener?.invoke()
-        }
+        layers.eraseAt(pdfTouch.point, pdfTouch.pageIndex)
     }
 
     private fun handleMoveTouch(event: MotionEvent) {
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
                 val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
-                val hit = AnnotationHitTester.hitTest(
-                    pdfTouch.point,
-                    annotations,
-                    pdfTouch.pageIndex
-                )
-                if (hit != null) {
-                    movingAnnotation = hit
-                    movingPreviewAnnotation = hit
-                    moveStartPdfPoint = pdfTouch.point
-                    invalidate()
-                }
+                layers.beginMove(pdfTouch.point, pdfTouch.pageIndex)
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val annotation = movingAnnotation ?: return
-                val startPoint = moveStartPdfPoint ?: return
-                val pdfTouch = screenToPdfPoint(event.x, event.y, annotation.page) ?: return
-                val delta = AnnotationGeometry.clampTranslation(
-                    annotation,
-                    pdfTouch.point.x - startPoint.x,
-                    pdfTouch.point.y - startPoint.y,
-                    pageWidths[annotation.page].toFloat(),
-                    pageHeights[annotation.page].toFloat()
+                val page = layers.movingPage ?: return
+                val pdfTouch = screenToPdfPoint(event.x, event.y, page) ?: return
+                layers.previewMove(
+                    pdfTouch.point,
+                    pageWidths[page].toFloat(),
+                    pageHeights[page].toFloat()
                 )
-                movingPreviewAnnotation = AnnotationGeometry.translate(annotation, delta.x, delta.y)
-                invalidate()
             }
 
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                val annotation = movingAnnotation
-                val preview = movingPreviewAnnotation
-                if (annotation != null && preview != null && preview != annotation) {
-                    annotations = annotations.map { existing ->
-                        if (existing.id == annotation.id) preview else existing
-                    }
-                    onAnnotationsChangedListener?.invoke()
-                }
-                clearMovePreview()
-                invalidate()
-            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> layers.finishMove()
         }
     }
 
@@ -803,24 +767,19 @@ class ContinuousPdfView(context: Context) : View(context) {
     private fun handleTextTap(event: MotionEvent) {
         val pdfTouch = screenToPdfPoint(event.x, event.y) ?: return
         val point = pdfTouch.point
-        val hit = AnnotationHitTester.hitTest(point, annotations, pdfTouch.pageIndex)
-        val annotation = if (hit?.type == "text" || hit?.type == "freeText") hit else null
+        val annotation = layers.textTarget(point, pdfTouch.pageIndex)
         onTextInputRequested?.invoke(pdfTouch.pageIndex, point, annotation)
     }
 
     fun addTextAnnotation(page: Int, point: AnnotationPoint, text: String) {
         val annotation = buildTextAnnotation(text = text, page = page, point = point)
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     fun updateTextAnnotation(annotationId: String, text: String) {
-        val existing = annotations.find { it.id == annotationId } ?: return
-        val updated = buildTextAnnotation(text = text, page = existing.page, existing = existing)
-        annotations = annotations.map { annotation ->
-            if (annotation.id == annotationId) updated else annotation
+        layers.updateText(annotationId) { existing ->
+            buildTextAnnotation(text = text, page = existing.page, existing = existing)
         }
-        onAnnotationsChangedListener?.invoke()
     }
 
     private fun buildTextAnnotation(
@@ -890,8 +849,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             text = text,
             createdAt = System.currentTimeMillis() / 1000.0
         )
-        annotations = annotations + annotation
-        onAnnotationsChangedListener?.invoke()
+        layers.add(annotation)
     }
 
     // --- Helpers ---
@@ -906,12 +864,6 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     private data class PdfTouchPoint(val pageIndex: Int, val point: AnnotationPoint)
-
-    private fun clearMovePreview() {
-        movingAnnotation = null
-        movingPreviewAnnotation = null
-        moveStartPdfPoint = null
-    }
 
     private fun screenToPdfPoint(
         screenX: Float,
@@ -1177,7 +1129,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         dragCurrentPoint = null
         isDragging = false
         isDrawingInk = false
-        clearMovePreview()
+        layers.cancelMove()
         totalHeight = 0f
         lastNotifiedPage = -1
     }

@@ -176,6 +176,13 @@ export type ExpoPdfMarkupViewProps = {
   /** Serialised {@link AnnotationsData} JSON string to load when the document opens. */
   annotations?: string;
   /**
+   * Serialised {@link AnnotationsData} JSON drawn beneath the editable annotations. This layer
+   * cannot be edited and is excluded from `onAnnotationsChanged`. An empty or invalid set clears it.
+   */
+  readOnlyAnnotations?: string;
+  /** Opacity of each read-only annotation, multiplied by its own transparency. Defaults to 1, clamped to 0–1. */
+  readOnlyAnnotationsOpacity?: number;
+  /**
    * How ink points are written in the annotation set JSON passed to `onAnnotationsChanged`:
    * `'object'` (`{"x": …, "y": …}`, the default) or `'array'` (`[x, y]`, smaller). Ink points are
    * rounded to 0.1 pt and consecutive duplicates dropped in both forms, and `version` stays 1.

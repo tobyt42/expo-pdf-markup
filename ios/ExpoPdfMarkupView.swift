@@ -19,6 +19,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   /// can't be marked `@available(iOS 16.0, *)` while the deployment target is iOS 15; it only
   /// ever holds an `InkOverlayProvider`.
   private var inkOverlayProvider: AnyObject?
+  private let readOnlyLayer = ReadOnlyAnnotationLayer()
   private var currentSource: String?
   /// The annotation set last loaded or sent in `onAnnotationsChanged`, used to skip reloading
   /// the view's own write. Read-only outside the view (tests read it) so that only loading and
@@ -105,7 +106,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     pdfView.backgroundColor = UIColor(white: 0.92, alpha: 1)
 
     if #available(iOS 16.0, *) {
-      let provider = InkOverlayProvider()
+      let provider = InkOverlayProvider(readOnlyLayer: readOnlyLayer)
       pdfView.pageOverlayViewProvider = provider
       inkOverlayProvider = provider
     }
@@ -195,6 +196,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
     pdfView.document = document
     rememberPositionFit()
+    refreshReadOnlyAnnotations()
     let pageCount = document.pageCount
     onLoadComplete(["pageCount": pageCount])
 
@@ -260,6 +262,26 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
     refreshInkOverlays()
     updateEditingOverlay()
+  }
+
+  func loadReadOnlyAnnotations(from json: String?) {
+    if readOnlyLayer.load(json) { refreshReadOnlyAnnotations() }
+  }
+
+  func setReadOnlyAnnotationsOpacity(_ opacity: CGFloat) {
+    if readOnlyLayer.setOpacity(opacity) { refreshReadOnlyAnnotations() }
+  }
+
+  func refreshReadOnlyOverlayPreviews() {
+    if !readOnlyLayer.annotationsByPage.isEmpty { refreshInkOverlays() }
+  }
+
+  private func refreshReadOnlyAnnotations() {
+    if #available(iOS 16.0, *) {
+      refreshInkOverlays()
+    } else if let document = pdfView.document {
+      readOnlyLayer.applyNative(to: document)
+    }
   }
 
   /// Redraws the ink overlays from the pages' current annotations. Overlays also follow ink

@@ -59,6 +59,12 @@ type Props = {
   documentId: string;
   onDocumentChange: (id: string) => void;
   annotations: string;
+  readOnlyAnnotations: string;
+  readOnlyAnnotationsOpacity: number;
+  hasReadOnlyAnnotations: boolean;
+  onToggleReadOnlySample: () => void;
+  onSwapAnnotationLayers: () => void;
+  onToggleReadOnlyOpacity: () => void;
   annotationMode: AnnotationMode;
   annotationColor: string;
   onAnnotationsChanged: (annotations: string) => void;
@@ -75,6 +81,12 @@ export default function PdfScreen({
   documentId,
   onDocumentChange,
   annotations,
+  readOnlyAnnotations,
+  readOnlyAnnotationsOpacity,
+  hasReadOnlyAnnotations,
+  onToggleReadOnlySample,
+  onSwapAnnotationLayers,
+  onToggleReadOnlyOpacity,
   annotationMode,
   annotationColor,
   onAnnotationsChanged,
@@ -159,6 +171,8 @@ export default function PdfScreen({
           onPagePress={({ nativeEvent }) => setPagePress(nativeEvent)}
           style={styles.pdf}
           annotations={annotations}
+          readOnlyAnnotations={readOnlyAnnotations}
+          readOnlyAnnotationsOpacity={readOnlyAnnotationsOpacity}
           annotationMode={annotationMode}
           annotationColor={annotationColor}
           annotationLineWidth={3}
@@ -223,6 +237,22 @@ export default function PdfScreen({
             <Text style={styles.buttonText}>Back to position</Text>
           </Pressable>
         </View>
+
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
+          <Pressable style={styles.button} onPress={onToggleReadOnlySample}>
+            <Text style={styles.buttonText}>
+              {hasReadOnlyAnnotations ? 'Clear read-only' : 'Show read-only sample'}
+            </Text>
+          </Pressable>
+          <Pressable style={styles.button} onPress={onSwapAnnotationLayers}>
+            <Text style={styles.buttonText}>Swap layers</Text>
+          </Pressable>
+          <Pressable style={styles.button} onPress={onToggleReadOnlyOpacity}>
+            <Text style={styles.buttonText}>
+              Read-only {Math.round(readOnlyAnnotationsOpacity * 100)}%
+            </Text>
+          </Pressable>
+        </ScrollView>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
           {MODES.map(({ label, mode }) => (

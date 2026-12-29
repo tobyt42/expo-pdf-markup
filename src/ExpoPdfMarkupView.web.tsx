@@ -85,6 +85,8 @@ type PageViewProps = {
   pageIndex: number;
   meta: PdfPageMeta;
   annotations: Annotation[];
+  readOnlyAnnotations: Annotation[];
+  readOnlyAnnotationsOpacity: number;
   annotationMode: AnnotationMode;
   annotationColor: string;
   annotationLineWidth: number;
@@ -101,11 +103,28 @@ type PageViewProps = {
   containerRef: (el: HTMLDivElement | null) => void;
 };
 
+/** CSS @font-face fonts may need loading explicitly before drawing onto a canvas. */
+function annotationFontFamilies(annotations: Annotation[], pageIndex: number): string[] {
+  return [
+    ...new Set(
+      annotations
+        .filter(
+          (a): a is TextAnnotation =>
+            a.page === pageIndex && (a.type === 'text' || a.type === 'freeText')
+        )
+        .map((a) => a.fontFamily)
+        .filter((f): f is string => Boolean(f))
+    ),
+  ];
+}
+
 function PageView({
   doc,
   pageIndex,
   meta,
   annotations,
+  readOnlyAnnotations,
+  readOnlyAnnotationsOpacity,
   annotationMode,
   annotationColor,
   annotationLineWidth,
@@ -119,6 +138,7 @@ function PageView({
   containerRef,
 }: PageViewProps) {
   const pdfCanvasRef = React.useRef<HTMLCanvasElement>(null);
+  const readOnlyCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const annotCanvasRef = React.useRef<HTMLCanvasElement>(null);
   const pageRef = React.useRef<PDFPageProxy | null>(null);
   const renderTaskRef = React.useRef<ReturnType<PDFPageProxy['render']> | null>(null);
@@ -177,6 +197,38 @@ function PageView({
     };
   }, [doc, pageIndex, meta, dpr]);
 
+  const readOnlyPageAnnotations = React.useMemo(
+    () => readOnlyAnnotations.filter((annotation) => annotation.page === pageIndex),
+    [readOnlyAnnotations, pageIndex]
+  );
+  React.useEffect(() => {
+    const canvas = readOnlyCanvasRef.current;
+    if (!canvas) return;
+    let cancelled = false;
+    function redraw(canvas: HTMLCanvasElement) {
+      if (cancelled) return;
+      canvas.width = meta.canvasWidth;
+      canvas.height = meta.canvasHeight;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.scale(dpr, dpr);
+      drawAnnotationsOnCanvas(ctx, readOnlyPageAnnotations, pageIndex, meta, {
+        opacity: readOnlyAnnotationsOpacity,
+      });
+    }
+    redraw(canvas);
+    const fontFamilies = annotationFontFamilies(readOnlyPageAnnotations, pageIndex);
+    if (fontFamilies.length && typeof document !== 'undefined' && document.fonts) {
+      Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).then(
+        () => redraw(canvas),
+        () => redraw(canvas)
+      );
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [readOnlyPageAnnotations, readOnlyAnnotationsOpacity, pageIndex, meta, dpr]);
+
   // Draw annotations on annotCanvas
   const redrawAnnotations = React.useCallback(
     (liveInkPoints?: { x: number; y: number }[], dragRect?: DOMRect) => {
@@ -226,17 +278,7 @@ function PageView({
     // CSS @font-face fonts (e.g. loaded via expo-font on web) may not be available to canvas
     // until explicitly requested via document.fonts.load(). Collect the unique font families
     // used by text annotations on this page and load them before drawing.
-    const fontFamilies = [
-      ...new Set(
-        annotations
-          .filter(
-            (a): a is TextAnnotation =>
-              a.page === pageIndex && (a.type === 'text' || a.type === 'freeText')
-          )
-          .map((a) => a.fontFamily)
-          .filter((f): f is string => Boolean(f))
-      ),
-    ];
+    const fontFamilies = annotationFontFamilies(annotations, pageIndex);
     if (fontFamilies.length > 0 && typeof document !== 'undefined') {
       Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).finally(() =>
         redrawAnnotations()
@@ -443,6 +485,20 @@ function PageView({
           pointerEvents: 'none',
         }}
       />
+      {readOnlyPageAnnotations.length > 0 && (
+        <canvas
+          ref={readOnlyCanvasRef}
+          data-pdf-layer="read-only-annotations"
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: cssWidth,
+            height: cssHeight,
+            pointerEvents: 'none',
+          }}
+        />
+      )}
       <canvas
         ref={annotCanvasRef}
         data-pdf-layer="annotations"
@@ -572,6 +628,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     page: propPage,
     backgroundColor = '#f0f0f0',
     annotations: annotationsProp,
+    readOnlyAnnotations: readOnlyAnnotationsProp,
+    readOnlyAnnotationsOpacity = 1,
     inkPointFormat = 'object',
     annotationMode = 'none',
     annotationColor = '#FF0000',
@@ -596,6 +654,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const [doc, setDoc] = React.useState<PDFDocumentProxy | null>(null);
   const [pageSizes, setPageSizes] = React.useState<PageSize[]>([]);
   const [annotations, setAnnotations] = React.useState<Annotation[]>([]);
+  const readOnlyAnnotations = React.useMemo(
+    () =>
+      parseAnnotationsOrEmpty(readOnlyAnnotationsProp, { preserveDuplicateIds: true }).annotations,
+    [readOnlyAnnotationsProp]
+  );
   const lastAnnotationsJsonRef = React.useRef<string | undefined>(undefined);
   const pageContainerRefs = React.useRef<(HTMLDivElement | null)[]>([]);
   const docRef = React.useRef<PDFDocumentProxy | null>(null);
@@ -1528,6 +1591,10 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
 
   const pageViewProps = {
     annotations,
+    readOnlyAnnotations,
+    readOnlyAnnotationsOpacity: Number.isNaN(readOnlyAnnotationsOpacity)
+      ? 1
+      : Math.max(0, Math.min(1, readOnlyAnnotationsOpacity)),
     annotationMode,
     annotationColor,
     annotationLineWidth,

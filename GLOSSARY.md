@@ -12,6 +12,10 @@ _Avoid_: consumer (outside the term Consumer-visible change), client app
 The full collection of annotations for one document, exchanged as a single JSON string.
 _Avoid_: markup set, annotations blob
 
+**Read-only annotation layer**:
+An optional annotation set drawn above the PDF page and beneath the editable annotations. Its marks
+are excluded from editing tools and the set returned to the host app after an edit.
+
 **Ink stroke**:
 One continuous freehand line within an ink annotation, made of ordered ink points.
 _Avoid_: path (when meaning a single stroke), line
