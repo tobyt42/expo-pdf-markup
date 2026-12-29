@@ -1,10 +1,6 @@
 import { createRef } from 'react';
 
-import type {
-  ExpoPdfMarkupViewProps,
-  ExpoPdfMarkupViewRef,
-  ViewPosition,
-} from '../ExpoPdfMarkup.types';
+import type { ExpoPdfMarkupViewProps, ExpoPdfMarkupViewRef, ViewPosition } from '../index';
 
 /**
  * Type-level tests — these validate at compile time. If the file compiles, the tests pass.
