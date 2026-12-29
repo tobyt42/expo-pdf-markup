@@ -21,11 +21,16 @@ final class ViewPositionTests: XCTestCase {
         zoomIn(view)
         let zoom = try XCTUnwrap(view.getPosition()).zoom
         XCTAssertGreaterThan(zoom, 1.5)
+        let scale = view.pdfView.scaleFactor
         let point = AnnotationPoint(x: 300, y: 420)
         try show(view, page: 0, point: point, topInset: 54)
         let page = try XCTUnwrap(view.pdfView.document?.page(at: 0))
         let presentedPoint = view.pdfView.convert(CGPoint(x: 400, y: 500), from: page)
         XCTAssertEqual(presentedPoint.y, 54, accuracy: 2, mode)
+        XCTAssertGreaterThanOrEqual(presentedPoint.x, -1)
+        XCTAssertLessThanOrEqual(presentedPoint.x, view.bounds.width + 1)
+        XCTAssertEqual(try XCTUnwrap(view.getPosition()).zoom, zoom, accuracy: 0.01, mode)
+        XCTAssertEqual(view.pdfView.scaleFactor, scale, accuracy: 0.01, mode)
         let snapshot = UIGraphicsImageRenderer(bounds: view.bounds).image { _ in
           view.drawHierarchy(in: view.bounds, afterScreenUpdates: true)
         }
@@ -33,9 +38,6 @@ final class ViewPositionTests: XCTestCase {
         attachment.name = "Show point with 54pt inset - \(mode)"
         attachment.lifetime = .keepAlways
         add(attachment)
-        XCTAssertGreaterThanOrEqual(presentedPoint.x, -1)
-        XCTAssertLessThanOrEqual(presentedPoint.x, view.bounds.width + 1)
-        XCTAssertEqual(try XCTUnwrap(view.getPosition()).zoom, zoom, accuracy: 0.01, mode)
       }
     }
   }
@@ -60,6 +62,7 @@ final class ViewPositionTests: XCTestCase {
     for mode in ["continuous", "book"] {
       try withView(mode: mode) { view in
         zoomIn(view)
+        XCTAssertEqual(try XCTUnwrap(view.getPosition()).zoom, 2, accuracy: 0.01, mode)
         try show(view, page: 0, point: AnnotationPoint(x: 550, y: 450), topInset: 80)
         let saved = try XCTUnwrap(view.getPosition())
         let roundTrip = try JSONDecoder().decode(ViewPosition.self, from: JSONEncoder().encode(saved))

@@ -7,15 +7,12 @@ struct ViewPosition: Codable, Equatable {
   let zoom: CGFloat
 }
 
-struct PositionFitLayout: Equatable {
+struct PositionFitLayout: Hashable {
   let document: ObjectIdentifier
-  let page: Int?
+  /// Book pages of equal visible size share the same fitted scale, even across a jump.
+  /// Continuous mode fits the whole document and has no individual page size.
+  let pageSize: CGSize?
   let size: CGSize
-}
-
-struct PositionFit {
-  let layout: PositionFitLayout
-  let scale: CGFloat
 }
 
 extension ExpoPdfMarkupView {
@@ -51,36 +48,52 @@ extension ExpoPdfMarkupView {
     return pdfView.scaleFactor / fit
   }
 
-  /// PDFKit's scaleFactorForSizeToFit can include changing safe-area insets, even for a
-  /// PDFView whose fitted page actually uses its full bounds. Remember the displayed fit
-  /// for this layout so a scroll or changing safe-area inset cannot change the reported zoom.
-  private func positionFitScale() -> CGFloat? {
+  private var positionFitLayout: PositionFitLayout? {
     guard let document = pdfView.document else { return nil }
     let page = isBookMode ? pdfView.currentPage : nil
     let size = pdfView.bounds.size
     guard size.width > 0, size.height > 0 else { return nil }
-    let layout = PositionFitLayout(document: ObjectIdentifier(document),
-                                   page: page.map { document.index(for: $0) }, size: size)
-    if !pdfView.autoScales, let positionFit, positionFit.layout == layout {
-      return positionFit.scale
-    }
+    return PositionFitLayout(document: ObjectIdentifier(document),
+                             pageSize: page.map { AnnotationCoordinates(page: $0).visibleBounds.size }, size: size)
+  }
 
-    let scale: CGFloat
-    if pdfView.autoScales {
-      scale = pdfView.scaleFactor
-    } else if let page {
-      let visible = AnnotationCoordinates(page: page).visibleBounds.size
-      scale = min(size.width / visible.width, size.height / visible.height)
-    } else {
-      // Continuous vertical layout fits the widest visible page. This is also the fallback
-      // when the first position is requested after a pinch rather than while at fit.
-      let widest = (0 ..< document.pageCount).compactMap { document.page(at: $0) }
-        .map { AnnotationCoordinates(page: $0).visibleBounds.width }.max() ?? 0
-      scale = size.width / widest
+  /// PDFKit's scaleFactorForSizeToFit can include changing safe-area insets, even for a
+  /// PDFView whose fitted page actually uses its full bounds. Remember the displayed fit
+  /// for this layout so a scroll or changing safe-area inset cannot change the reported zoom.
+  func rememberPositionFit() {
+    guard pdfView.autoScales, let layout = positionFitLayout, positionFits[layout] == nil else { return }
+    let scale = pdfView.scaleFactor
+    // Layout and autoScales can change before the new displayed scale has taken effect.
+    // Capture only when the page is actually fitted, including PDFKit versions which fit
+    // inside the safe area and versions which use the whole view.
+    let reportedFit = pdfView.scaleFactorForSizeToFit
+    guard scale.isFinite, scale > 0,
+          abs(scale - reportedFit) < 0.001 || fullBoundsFit(layout).map({ abs(scale - $0) < 0.001 }) == true else {
+      return
     }
-    guard scale.isFinite, scale > 0 else { return nil }
-    positionFit = PositionFit(layout: layout, scale: scale)
+    positionFits[layout] = scale
+  }
+
+  private func positionFitScale() -> CGFloat? {
+    guard let layout = positionFitLayout else { return nil }
+    if let scale = positionFits[layout] { return scale }
+
+    let scale = pdfView.autoScales ? pdfView.scaleFactor : fullBoundsFit(layout)
+    guard let scale, scale.isFinite, scale > 0 else { return nil }
+    positionFits[layout] = scale
     return scale
+  }
+
+  private func fullBoundsFit(_ layout: PositionFitLayout) -> CGFloat? {
+    guard let document = pdfView.document else { return nil }
+    if let visible = layout.pageSize {
+      return min(layout.size.width / visible.width, layout.size.height / visible.height)
+    }
+    // Continuous vertical layout fits the widest visible page. This is also the fallback
+    // when PDFKit has not notified the view of its displayed fitted scale.
+    let widest = (0 ..< document.pageCount).lazy.compactMap { document.page(at: $0) }
+      .map { AnnotationCoordinates(page: $0).visibleBounds.width }.max() ?? 0
+    return widest > 0 ? layout.size.width / widest : nil
   }
 
   private func moveToPosition(_ target: PositionTarget, completion: @escaping (Bool) -> Void) {
