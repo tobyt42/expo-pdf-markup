@@ -141,9 +141,43 @@ export type RestorePositionOptions = {
   animated?: boolean;
 };
 
+/** A host-controlled sign drawn above both annotation layers. */
+export type Marker = {
+  id: string;
+  /** Zero-based page index. */
+  page: number;
+  /** Centre of the circle in visible-page PDF points (origin bottom-left). */
+  point: AnnotationPoint;
+  /** CSS colour string, e.g. '#336699'. */
+  color: string;
+  /** Defaults to 'filled'. */
+  variant?: 'filled' | 'outlined';
+  /** Circle diameter in PDF points. Defaults to 28. */
+  size?: number;
+  icon?: 'arrow-back' | 'arrow-forward' | 'flag';
+  /** Up to three characters, used if there is no recognised icon. */
+  text?: string;
+  /** Short label shown beside the circle. */
+  label?: string;
+  /** Defaults to 1. */
+  opacity?: number;
+  /** Draws an additional ring. */
+  selected?: boolean;
+  /** Enables pressing the marker or its label. Defaults to false. */
+  pressable?: boolean;
+  /** Enables dragging within the page. Defaults to false. */
+  movable?: boolean;
+  /** Accessible name. Supply this for every pressable marker. */
+  accessibilityLabel?: string;
+};
+
+export type MarkersData = { version: 1; markers: Marker[] };
+
 export type ExpoPdfMarkupViewRef = {
   /** Shows a point while keeping the current zoom. Resolves false if the move cannot finish. */
   showPoint(options: ShowPointOptions): Promise<boolean>;
+  /** Highlights a marker for about a second. Unknown IDs have no effect. */
+  pulseMarker(id: string): Promise<void>;
   /** Reads the current position, or null if no document is loaded. */
   getPosition(): Promise<ViewPosition | null>;
   /** Restores the location and relative zoom as closely as the layout allows. */
@@ -173,6 +207,14 @@ export type ExpoPdfMarkupViewProps = {
   page?: number;
   /** Background colour shown behind the PDF pages. */
   backgroundColor?: string;
+  /** Serialised {@link MarkersData} JSON. Updates live; an empty or invalid set clears markers. */
+  markers?: string;
+  /** Fired when a pressable marker is tapped, ahead of page navigation and annotation tools. */
+  onMarkerPress?: (event: { nativeEvent: { id: string } }) => void;
+  /** Fired once on release of a movable marker, with its new centre in visible-page PDF points. */
+  onMarkerMoved?: (event: {
+    nativeEvent: { id: string; page: number; point: AnnotationPoint };
+  }) => void;
   /** Serialised {@link AnnotationsData} JSON string to load when the document opens. */
   annotations?: string;
   /**
@@ -225,8 +267,8 @@ export type ExpoPdfMarkupViewProps = {
   /**
    * Fired for a single tap on a page in view-only mode (`annotationMode="none"`). `page` is
    * zero-based and `point` uses visible-page PDF points (origin at the bottom-left).
-   * Page turns, double-taps, drags, pinches, long presses and supported PDF link taps do not
-   * emit this event. Delivery may wait for the double-tap interval.
+   * Page turns, double-taps, drags, pinches, long presses, marker presses and supported PDF link
+   * taps do not emit this event. Delivery may wait for the double-tap interval.
    */
   onPagePress?: (event: { nativeEvent: { page: number; point: AnnotationPoint } }) => void;
   /** Fired once the document has finished loading. */

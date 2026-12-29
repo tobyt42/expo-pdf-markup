@@ -40,6 +40,10 @@ _Avoid_: legacy format
 The ink point format `[x, y]`, chosen when the host app opts in.
 _Avoid_: compact format, tuple format
 
+**Marker**:
+A host-controlled sign centred at a visible-page PDF point, displayed above both annotation layers.
+It can be pressable or movable and belongs to the host app's marker data.
+
 ## Releasing
 
 **Changeset**:

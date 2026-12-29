@@ -6,6 +6,9 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let pdfView = PDFView()
   let onPageChanged = EventDispatcher()
   let onPagePress = EventDispatcher()
+  let onMarkerPress = EventDispatcher()
+  let onMarkerMoved = EventDispatcher()
+  var markerLayer: MarkerLayer?
   let onLoadComplete = EventDispatcher()
   let onError = EventDispatcher()
   let onAnnotationsChanged = EventDispatcher()
@@ -156,11 +159,13 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     inkShapeLayer?.frame = bounds
     editingOverlayLayer?.frame = pdfView.documentView?.bounds ?? .zero
     updateEditingOverlay()
+    markerLayer?.positionOverlay()
   }
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
     if window == nil { cancelPositionMove() }
+    markerLayer?.updateDisplayLink()
     claimBookKeyFocus()
   }
 
@@ -195,6 +200,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     }
 
     pdfView.document = document
+    markerLayer?.reloadDocument()
     rememberPositionFit()
     refreshReadOnlyAnnotations()
     let pageCount = document.pageCount
@@ -387,6 +393,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     }
 
     updateEditingOverlay()
+    markerLayer?.positionOverlay()
   }
 
   // MARK: - Eraser
@@ -550,6 +557,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   @objc private func handlePositionScaleChanged() {
     rememberPositionFit()
+    markerLayer?.refresh()
   }
 
   @objc private func handlePageChanged() {
@@ -568,6 +576,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       "pageHeight": bounds.height,
     ])
     updateEditingOverlay()
+    markerLayer?.refresh()
   }
 }
 

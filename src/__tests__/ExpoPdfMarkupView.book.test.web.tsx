@@ -323,6 +323,507 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     jest.useRealTimers();
   });
 
+  it('presses an edge marker at fit without turning the page, then turns beside it', async () => {
+    setPageCount(3, 400, 600);
+    const onMarkerPress = jest.fn();
+    const onPagePress = jest.fn();
+    await render({
+      displayMode: 'book',
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'edge',
+            page: 0,
+            point: { x: 360, y: 300 },
+            color: '#333333',
+            size: 12,
+            pressable: true,
+            accessibilityLabel: 'Next location',
+          },
+        ],
+      }),
+      onMarkerPress,
+      onPagePress,
+    });
+    installPositionGeometry();
+    // Outside the drawn circle but within 22 view points of its centre.
+    tap(380, 300);
+    expect(onMarkerPress).toHaveBeenCalledWith({ nativeEvent: { id: 'edge' } });
+    expect(onPagePress).not.toHaveBeenCalled();
+    expect(shownPage()).toBe(0);
+    tap(380, 340);
+    expect(shownPage()).toBe(1);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders valid markers in reading order above both annotation layers and activates by keyboard', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerPress = jest.fn();
+    const mark = (id: string, page: number, x: number, y: number) => ({
+      id,
+      page,
+      point: { x, y },
+      color: '#333333',
+      pressable: true,
+      accessibilityLabel: id,
+    });
+    const props = {
+      displayMode: 'book' as const,
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          mark('bottom', 0, 40, 100),
+          mark('top-right', 0, 300, 500),
+          mark('top-left', 0, 50, 500),
+          mark('top-left', 0, 70, 500),
+          mark('next', 1, 200, 300),
+          mark('missing-page', 999, 1, 1),
+          { id: 'missing-point', page: 0, color: '#fff' },
+        ],
+      }),
+      onMarkerPress,
+      readOnlyAnnotations: JSON.stringify(objectFormSet),
+    };
+    await render(props);
+    installPositionGeometry();
+    const page = view().querySelector('[data-pdf-page="0"]')!;
+    const buttons = Array.from(page.querySelectorAll('button'));
+    expect(buttons.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'top-left',
+      'top-right',
+      'bottom',
+    ]);
+    expect(page.lastElementChild!.contains(buttons[0]!)).toBe(true);
+    expect(view().querySelector('[aria-label="missing-point"]')).toBeNull();
+    expect(view().querySelector('[aria-label="missing-page"]')).toBeNull();
+    expect(view().querySelector<HTMLButtonElement>('[aria-label="next"]')!.tabIndex).toBe(-1);
+    tap(91, 100); // The last duplicate is at x=70; the earlier x=50 would miss.
+    expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'top-left' } });
+    buttons[0]!.focus();
+    press('Enter', buttons[0]);
+    expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'top-left' } });
+    press('ArrowRight', buttons[0]);
+    expect(shownPage()).toBe(0);
+    await render({ ...props, markers: '{bad json' });
+    expect(view().querySelector('button')).toBeNull();
+  });
+
+  it('does not send a pressed marker to the ink tool, but sends a drag from it to that tool', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerPress = jest.fn();
+    const onAnnotationsChanged = jest.fn();
+    await render({
+      annotationMode: 'ink',
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'target',
+            page: 0,
+            point: { x: 100, y: 300 },
+            color: '#333333',
+            pressable: true,
+            accessibilityLabel: 'Target',
+          },
+        ],
+      }),
+      onMarkerPress,
+      onAnnotationsChanged,
+    });
+    installPositionGeometry();
+    const canvas = view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    tap(100, 300, canvas);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    // Moving a different pointer without first starting an ink stroke must not draw anything.
+    pointer('pointermove', 150, 300, canvas);
+    pointer('pointerup', 150, 300, canvas);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    drag(100, 180, 300, canvas);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    const annotations = JSON.parse(
+      onAnnotationsChanged.mock.calls[0]![0].nativeEvent.annotations
+    ).annotations;
+    expect(annotations).toEqual([
+      expect.objectContaining({
+        type: 'ink',
+        paths: [expect.arrayContaining([{ x: 100, y: 300 }])],
+      }),
+    ]);
+  });
+
+  it('presses the nearest overlapping marker at minimum zoom and on its label', async () => {
+    setPageCount(2, 2000, 3000);
+    const onMarkerPress = jest.fn();
+    const marker = { page: 0, color: '#333', size: 28, pressable: true };
+    await render({
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          { ...marker, id: 'a', point: { x: 500, y: 1500 }, accessibilityLabel: 'A' },
+          { ...marker, id: 'b', point: { x: 600, y: 1500 }, accessibilityLabel: 'B' },
+          {
+            ...marker,
+            id: 'labelled',
+            point: { x: 1000, y: 1000 },
+            size: 100,
+            label: 'Destination',
+            accessibilityLabel: 'Labelled',
+          },
+        ],
+      }),
+      onMarkerPress,
+    });
+    installPositionGeometry();
+    // Both 44px targets overlap although each circle measures only 5.6px at fit.
+    tap(113, 300);
+    expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'b' } });
+    tap(91, 300);
+    expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'a' } });
+    tap(255, 400);
+    expect(onMarkerPress).toHaveBeenLastCalledWith({ nativeEvent: { id: 'labelled' } });
+  });
+
+  it('passes a stationary movable-only marker tap to edge navigation and the eraser', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerMoved = jest.fn();
+    const onMarkerPress = jest.fn();
+    const onAnnotationsChanged = jest.fn();
+    const markers = JSON.stringify({
+      version: 1,
+      markers: [{ id: 'move', page: 0, point: { x: 360, y: 300 }, color: '#333', movable: true }],
+    });
+    const props = { markers, onMarkerMoved, onMarkerPress, onAnnotationsChanged };
+    await render({ ...props, displayMode: 'book' });
+    installPositionGeometry();
+    tap(360, 300);
+    expect(shownPage()).toBe(1);
+    await render({
+      ...props,
+      displayMode: 'book',
+      page: 0,
+      annotationMode: 'eraser',
+      annotations: JSON.stringify({
+        version: 1,
+        annotations: [
+          {
+            id: 'highlight',
+            page: 0,
+            type: 'highlight',
+            color: '#ff0',
+            alpha: 0.5,
+            bounds: { x: 340, y: 280, width: 40, height: 40 },
+          },
+        ],
+      }),
+    });
+    const canvas = view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    tap(360, 300, canvas);
+    expect(
+      JSON.parse(onAnnotationsChanged.mock.calls[0]![0].nativeEvent.annotations).annotations
+    ).toEqual([]);
+    drag(360, 300, 300, canvas);
+    expect(onMarkerMoved).toHaveBeenCalledTimes(1);
+    expect(onMarkerPress).not.toHaveBeenCalled();
+  });
+
+  it('moves a marker within its page, reports once on release, and restores a cancelled drag', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerMoved = jest.fn();
+    const onMarkerPress = jest.fn();
+    const onAnnotationsChanged = jest.fn();
+    const markers = JSON.stringify({
+      version: 1,
+      markers: [
+        {
+          id: 'movable',
+          page: 0,
+          point: { x: 100, y: 300 },
+          color: '#333',
+          movable: true,
+          pressable: true,
+          accessibilityLabel: 'Movable',
+        },
+      ],
+    });
+    const props = {
+      displayMode: 'book' as const,
+      annotationMode: 'eraser' as const,
+      markers,
+      onMarkerMoved,
+      onMarkerPress,
+      onAnnotationsChanged,
+    };
+    await render(props);
+    installPositionGeometry();
+    pointer('pointerdown', 105, 300);
+    pointer('pointermove', 200, 320);
+    expect(onMarkerMoved).not.toHaveBeenCalled();
+    pointer('pointercancel', 200, 320);
+    tap(100, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    expect(onMarkerMoved).not.toHaveBeenCalled();
+    pointer('pointerdown', 105, 300);
+    pointer('pointermove', 300, 300);
+    pointer('pointermove', 500, 300);
+    expect(onMarkerMoved).not.toHaveBeenCalled();
+    pointer('pointerup', 500, 300);
+    expect(onMarkerMoved).toHaveBeenCalledTimes(1);
+    expect(onMarkerMoved).toHaveBeenCalledWith({
+      nativeEvent: { id: 'movable', page: 0, point: { x: 400, y: 300 } },
+    });
+    tap(390, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(2);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    expect(shownPage()).toBe(0);
+    // A changed markers prop reapplies the host app's location.
+    await render({ ...props, markers: markers + ' ' });
+    tap(100, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the rotated crop viewport and current zoom for marker hit testing and dragging', async () => {
+    // PDF.js reports the 300 x 100 crop box rotated by 90 degrees as 100 x 300.
+    const rotated = {
+      view: [50, 80, 350, 180],
+      rotate: 90,
+      getViewport: jest.fn().mockReturnValue({ width: 100, height: 300 }),
+      render: jest.fn().mockReturnValue({ promise: Promise.resolve(), cancel: jest.fn() }),
+      cleanup: jest.fn(),
+    };
+    (pdfjs.getDocument as jest.Mock).mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: jest.fn().mockResolvedValue(rotated),
+        loadingTask: { destroy: jest.fn() },
+      }),
+    });
+    const onMarkerMoved = jest.fn();
+    const onMarkerPress = jest.fn();
+    await render({
+      displayMode: 'book',
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'crop',
+            page: 0,
+            point: { x: 50, y: 150 },
+            color: '#333',
+            pressable: true,
+            movable: true,
+            accessibilityLabel: 'Crop',
+          },
+        ],
+      }),
+      onMarkerPress,
+      onMarkerMoved,
+    });
+    installPositionGeometry();
+    zoomIn();
+    const rect = view().querySelector('[data-pdf-page="0"]')!.getBoundingClientRect();
+    const x = rect.left + rect.width * 0.5;
+    const y = rect.top + rect.height * 0.5;
+    tap(x, y);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    pointer('pointerdown', x, y);
+    pointer('pointermove', x + rect.width * 0.25, y - rect.height * 0.1);
+    pointer('pointerup', x + rect.width * 0.25, y - rect.height * 0.1);
+    const result = onMarkerMoved.mock.calls[0]![0].nativeEvent;
+    expect(result.id).toBe('crop');
+    expect(result.point.x).toBeCloseTo(75);
+    expect(result.point.y).toBeCloseTo(180);
+  });
+
+  it('keeps marker presses ahead of the eraser and excludes inert markers from annotation editing', async () => {
+    setPageCount(2, 400, 600);
+    const onAnnotationsChanged = jest.fn();
+    const onMarkerPress = jest.fn();
+    const editable: Annotation = {
+      id: 'editable',
+      page: 0,
+      type: 'highlight',
+      color: '#ff0',
+      alpha: 0.5,
+      bounds: { x: 80, y: 280, width: 40, height: 40 },
+    };
+    const inert = { id: 'marker', page: 0, point: { x: 100, y: 300 }, color: '#333' };
+    const markersJson = (pressable: boolean) =>
+      JSON.stringify({
+        version: 1,
+        markers: [
+          { ...inert, pressable, accessibilityLabel: 'Marker' },
+          { ...inert, id: 'inert-only', point: { x: 300, y: 300 } },
+        ],
+      });
+    const props = {
+      annotations: JSON.stringify({ version: 1, annotations: [editable] }),
+      onAnnotationsChanged,
+      onMarkerPress,
+    };
+    await render({ ...props, markers: markersJson(true), annotationMode: 'eraser' });
+    installPositionGeometry();
+    const canvas = view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    tap(100, 300, canvas);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    await render({ ...props, markers: markersJson(false), annotationMode: 'move' });
+    drag(300, 350, 300, canvas);
+    expect(onAnnotationsChanged).not.toHaveBeenCalled();
+    drag(100, 150, 300, canvas);
+    const moved = JSON.parse(
+      onAnnotationsChanged.mock.calls[0]![0].nativeEvent.annotations
+    ).annotations;
+    expect(moved).toEqual([{ ...editable, bounds: { ...editable.bounds, x: 130 } }]);
+    await render({
+      ...props,
+      annotations: JSON.stringify({ version: 1, annotations: moved }),
+      markers: markersJson(false),
+      annotationMode: 'eraser',
+    });
+    tap(300, 300, canvas);
+    expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+    tap(150, 300, canvas);
+    expect(
+      JSON.parse(onAnnotationsChanged.mock.calls[1]![0].nativeEvent.annotations).annotations
+    ).toEqual([]);
+    expect(view().querySelector('[data-pdf-marker="marker"]')).not.toBeNull();
+    expect(view().querySelector('[data-pdf-marker="inert-only"]')).not.toBeNull();
+  });
+
+  it('allows a book swipe beginning on a marker that cannot move', async () => {
+    setPageCount(3, 400, 600);
+    const onMarkerPress = jest.fn();
+    await render({
+      displayMode: 'book',
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'swipe',
+            page: 0,
+            point: { x: 300, y: 300 },
+            color: '#333',
+            pressable: true,
+            accessibilityLabel: 'Swipe',
+          },
+        ],
+      }),
+      onMarkerPress,
+    });
+    installPositionGeometry();
+    swipe(300, 100);
+    expect(shownPage()).toBe(1);
+    expect(onMarkerPress).not.toHaveBeenCalled();
+  });
+
+  it('pulses a known marker for a second without navigating, and ignores an unknown id', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    await render({
+      ref,
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'pulse',
+            page: 0,
+            point: { x: 100, y: 300 },
+            color: '#333',
+          },
+        ],
+      }),
+    });
+    installPositionGeometry();
+    const position = await ref.current!.getPosition();
+    const marker = view().querySelector('[data-pdf-marker="pulse"]')!;
+    await act(async () => ref.current!.pulseMarker('unknown'));
+    expect(marker.hasAttribute('data-pdf-marker-pulsing')).toBe(false);
+    await act(async () => ref.current!.pulseMarker('pulse'));
+    expect(marker.hasAttribute('data-pdf-marker-pulsing')).toBe(true);
+    expect(await ref.current!.getPosition()).toEqual(position);
+    finishAnimations();
+    expect(marker.hasAttribute('data-pdf-marker-pulsing')).toBe(false);
+  });
+
+  it('applies live marker changes without interrupting an existing ink stroke or moving the view', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    const onAnnotationsChanged = jest.fn();
+    const onMarkerPress = jest.fn();
+    setPageCount(2, 400, 800);
+    const marker = {
+      id: 'a',
+      page: 0,
+      point: { x: 100, y: 300 },
+      color: '#333',
+      pressable: true,
+      accessibilityLabel: 'A',
+    };
+    const props = { ref, annotationMode: 'ink' as const, onAnnotationsChanged, onMarkerPress };
+    const data = (markers: unknown[]) => JSON.stringify({ version: 1, markers });
+    await render({ ...props, markers: data([marker]) });
+    installPositionGeometry();
+    view().scrollTop = 100;
+    const position = await ref.current!.getPosition();
+    const canvas = view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
+    pointer('pointerdown', 40, 100, canvas);
+    pointer('pointermove', 60, 100, canvas);
+    await render({ ...props, markers: data([{ ...marker, point: { x: 70, y: 600 } }]) });
+    pointer('pointermove', 100, 100, canvas);
+    pointer('pointerup', 120, 100, canvas);
+    expect(onMarkerPress).not.toHaveBeenCalled();
+    expect(
+      JSON.parse(onAnnotationsChanged.mock.calls[0]![0].nativeEvent.annotations).annotations
+    ).toEqual([
+      expect.objectContaining({
+        type: 'ink',
+        paths: [
+          expect.arrayContaining([
+            { x: 40, y: 700 },
+            { x: 100, y: 700 },
+          ]),
+        ],
+      }),
+    ]);
+    expect(await ref.current!.getPosition()).toEqual(position);
+  });
+
+  it('reapplies the host marker coordinates when the document changes', async () => {
+    setPageCount(2, 400, 600);
+    const onMarkerPress = jest.fn();
+    const onMarkerMoved = jest.fn();
+    const props = {
+      onMarkerPress,
+      onMarkerMoved,
+      markers: JSON.stringify({
+        version: 1,
+        markers: [
+          {
+            id: 'a',
+            page: 0,
+            point: { x: 100, y: 300 },
+            color: '#333',
+            pressable: true,
+            movable: true,
+            accessibilityLabel: 'A',
+          },
+        ],
+      }),
+    };
+    await render(props);
+    installPositionGeometry();
+    drag(100, 200, 300);
+    expect(onMarkerMoved).toHaveBeenCalledTimes(1);
+    tap(200, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(1);
+    setPageCount(2, 400, 600);
+    await render({ ...props, source: 'another.pdf' });
+    tap(100, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(2);
+    tap(200, 300);
+    expect(onMarkerPress).toHaveBeenCalledTimes(2);
+  });
+
   it('returns no position and declines moves without a document', async () => {
     const ref = createRef<ExpoPdfMarkupViewRef>();
     await render({ source: '', ref });
