@@ -42,6 +42,8 @@ class ContinuousPdfView(context: Context) : View(context) {
     /** Book mode lays pages out one at a time. Set before [loadPages]. */
     var isBookMode = false
 
+    var edgeTapsTurnPages = true
+
     /** The page in view: the one shown in book mode, the one at mid-height in continuous. */
     val currentPage: Int get() = getVisiblePage()
 
@@ -85,6 +87,8 @@ class ContinuousPdfView(context: Context) : View(context) {
     private val scroller = OverScroller(context)
     private val scaleDetector = ScaleGestureDetector(context, ScaleListener())
     private val gestureDetector = GestureDetector(context, GestureListener())
+    private val pagePressTracker = PagePressTracker()
+    var onPagePressListener: ((page: Int, point: AnnotationPoint) -> Unit)? = null
 
     var onPageChangeListener: (
         (page: Int, pageCount: Int, pageWidth: Int, pageHeight: Int) -> Unit
@@ -100,6 +104,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         set(value) {
             if (field == value) return
             field = value
+            pagePressTracker.cancel()
             if (value != "ink") {
                 isDrawingInk = false
                 currentInkPoints.clear()
@@ -368,11 +373,16 @@ class ContinuousPdfView(context: Context) : View(context) {
             slideAnimator?.end()
         }
 
+        when (event.actionMasked) {
+            MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pagePressTracker.cancel()
+        }
+
         // Always let scale detector handle pinch zoom
         scaleDetector.onTouchEvent(event)
 
         // If scaling with two fingers, don't process as annotation gesture
         if (scaleDetector.isInProgress) {
+            pagePressTracker.cancel()
             if (isBookSwiping) settleBookSwipe()
             return true
         }
@@ -446,6 +456,7 @@ class ContinuousPdfView(context: Context) : View(context) {
      * discarded rather than committed.
      */
     fun cancelActiveGestures() {
+        pagePressTracker.cancel()
         cancelPositionMove()
         isDrawingInk = false
         currentInkPoints.clear()
@@ -525,7 +536,8 @@ class ContinuousPdfView(context: Context) : View(context) {
             currentScale,
             e.x,
             width.toFloat(),
-            density
+            density,
+            edgeTapsTurnPages
         )
 
     private fun resetToFit() {
@@ -904,13 +916,22 @@ class ContinuousPdfView(context: Context) : View(context) {
     private fun screenToPdfPoint(
         screenX: Float,
         screenY: Float,
-        forcedPageIndex: Int? = null
+        forcedPageIndex: Int? = null,
+        requireWithinPage: Boolean = false
     ): PdfTouchPoint? {
         val contentX = (screenX + panX) / currentScale
         val contentY = (screenY + panY) / currentScale
         val pageIndex = forcedPageIndex ?: pageIndexAtContentY(contentY)
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return null
 
+        val localX = contentX - pageXOffsets[pageIndex]
+        val localY = contentY - pageYOffsets[pageIndex]
+        if (requireWithinPage) {
+            val bitmap = pageBitmaps[pageIndex]
+            if (localX < 0f || localX > bitmap.width || localY < 0f || localY > bitmap.height) {
+                return null
+            }
+        }
         return PdfTouchPoint(pageIndex, pagePositionLayout(pageIndex).pdfPoint(contentX, contentY))
     }
 
@@ -1139,6 +1160,7 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     fun recycle() {
+        pagePressTracker.cancel()
         cancelPositionMove()
         scroller.forceFinished(true)
         pageBitmaps.forEach { it.recycle() }
@@ -1191,6 +1213,12 @@ class ContinuousPdfView(context: Context) : View(context) {
 
     private inner class GestureListener : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            // GestureDetector calls onDoubleTap before onDown for a recognized double-tap.
+            // Otherwise a new down removes the previous confirmation message, so deliver any
+            // still-pending distinct press here before tracking the new gesture.
+            pagePressTracker.begin(e.downTime, annotationMode)?.let { press ->
+                onPagePressListener?.invoke(press.page, press.point)
+            }
             // Turn or pan is decided once per gesture, at touch down.
             bookSwipeAction = if (isBookMode) {
                 BookTurnPolicy.swipeActionFor(annotationMode, currentScale)
@@ -1203,13 +1231,36 @@ class ContinuousPdfView(context: Context) : View(context) {
         }
 
         override fun onSingleTapUp(e: MotionEvent): Boolean {
-            if (!isBookMode) return false
-            val direction = bookEdgeTapTurn(e) ?: return false
-            turnPage(direction)
+            val direction = if (isBookMode) bookEdgeTapTurn(e) else null
+            // Capture the release point before the double-tap timeout; the view may
+            // have moved by the time the platform confirms this tap.
+            val touch = screenToPdfPoint(e.x, e.y, requireWithinPage = true)
+            pagePressTracker.singleTapUp(
+                e.downTime,
+                touch?.let {
+                    PagePress(it.pageIndex, it.point)
+                },
+                direction
+            )
+            if (direction != null) {
+                turnPage(direction)
+                return true
+            }
+            return false
+        }
+
+        override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+            val press = pagePressTracker.confirm(e.downTime) ?: return false
+            onPagePressListener?.invoke(press.page, press.point)
             return true
         }
 
+        override fun onLongPress(e: MotionEvent) {
+            pagePressTracker.cancel()
+        }
+
         override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            pagePressTracker.cancel()
             if (isBookMode && bookSwipeAction == BookTurnPolicy.SwipeAction.TURN) {
                 dragBookSwipe(e2.x - (e1?.x ?: bookSwipeDownX))
                 return true
@@ -1243,17 +1294,10 @@ class ContinuousPdfView(context: Context) : View(context) {
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            pagePressTracker.cancel()
             // In book mode the first tap on an edge has already turned the page, so
             // the second is swallowed: a double-tap zooms only in the middle region.
-            if (isBookMode &&
-                !BookTurnPolicy.doubleTapZooms(
-                    annotationMode,
-                    currentScale,
-                    e.x,
-                    width.toFloat(),
-                    density
-                )
-            ) {
+            if (isBookMode && !BookTurnPolicy.doubleTapZooms(bookEdgeTapTurn(e))) {
                 return true
             }
             val targetScale = if (currentScale > minScale * 1.5f) minScale else minScale * 2.5f

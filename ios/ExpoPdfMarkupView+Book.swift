@@ -170,8 +170,10 @@ extension ExpoPdfMarkupView {
     switch input {
     case .key:
       return true
-    case .swipe, .edgeTap:
+    case .swipe:
       return currentMode == "none" && !isZoomedBeyondFit
+    case .edgeTap:
+      return edgeTapsTurnPages && currentMode == "none" && !isZoomedBeyondFit
     }
   }
 
@@ -284,6 +286,8 @@ extension ExpoPdfMarkupView {
   /// turns once (as on Android, a third quick tap turns again).
   func handleBookTap(at location: CGPoint, tapCount: Int = 1) {
     guard tapCount % 2 == 1, let direction = bookEdgeTurn(at: location) else { return }
+    // A tap may begin just outside the edge zone and finish inside it. The turn consumes it.
+    discardPendingPagePress()
     turnBookPage(direction, from: .edgeTap)
   }
 
@@ -342,7 +346,8 @@ extension ExpoPdfMarkupView {
       return allowsBookTurn(from: .swipe) && abs(velocity.x) > abs(velocity.y)
     }
     if gesture === bookTapGesture {
-      return allowsBookTurn(from: .edgeTap)
+      // The tap still claims hardware-key focus when edge turns are disabled.
+      return allowsBookTurn(from: .swipe)
     }
     if gesture === bookEdgeDoubleTapGesture {
       return bookEdgeTurn(at: gesture.location(in: self)) != nil
@@ -353,7 +358,7 @@ extension ExpoPdfMarkupView {
   /// Whether `other` has to wait for `gesture` to fail: PDFKit's own double-tap zoom waits for
   /// the edge double-tap, so a double-tap zooms only in the middle region.
   func bookGesture(_ gesture: UIGestureRecognizer, isRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-    guard gesture === bookEdgeDoubleTapGesture, other !== gesture,
+    guard edgeTapsTurnPages, gesture === bookEdgeDoubleTapGesture, other !== gesture,
           let tap = other as? UITapGestureRecognizer else { return false }
     return tap.numberOfTapsRequired >= 2
   }
@@ -367,6 +372,7 @@ extension ExpoPdfMarkupView {
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleBookTapGesture(_:)))
     tap.delegate = delegate
+    tap.cancelsTouchesInView = edgeTapsTurnPages
     pdfView.addGestureRecognizer(tap)
     bookTapGesture = tap
 
@@ -375,6 +381,7 @@ extension ExpoPdfMarkupView {
       action: #selector(handleBookEdgeDoubleTapGesture(_:))
     )
     edgeDoubleTap.numberOfTapsRequired = 2
+    edgeDoubleTap.isEnabled = edgeTapsTurnPages
     edgeDoubleTap.delegate = delegate
     pdfView.addGestureRecognizer(edgeDoubleTap)
     bookEdgeDoubleTapGesture = edgeDoubleTap

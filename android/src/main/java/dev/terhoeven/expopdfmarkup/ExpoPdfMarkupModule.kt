@@ -163,6 +163,10 @@ class ExpoPdfMarkupModule : Module() {
                 view.setDisplayMode(mode)
             }
 
+            Prop("edgeTapsTurnPages") { view: ExpoPdfMarkupView, enabled: Boolean? ->
+                view.setEdgeTapsTurnPages(enabled)
+            }
+
             Prop("annotationMode") { view: ExpoPdfMarkupView, mode: String? ->
                 view.setAnnotationMode(mode)
             }
@@ -197,6 +201,7 @@ class ExpoPdfMarkupModule : Module() {
 
             Events(
                 "onPageChanged",
+                "onPagePress",
                 "onLoadComplete",
                 "onError",
                 "onAnnotationsChanged",

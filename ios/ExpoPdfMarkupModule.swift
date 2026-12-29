@@ -36,6 +36,10 @@ public class ExpoPdfMarkupModule: Module {
         view.setDisplayMode(mode ?? "continuous")
       }
 
+      Prop("edgeTapsTurnPages") { (view: ExpoPdfMarkupView, enabled: Bool?) in
+        view.edgeTapsTurnPages = enabled ?? true
+      }
+
       Prop("annotationMode") { (view: ExpoPdfMarkupView, mode: String?) in
         view.setAnnotationMode(mode ?? "none")
       }
@@ -68,7 +72,9 @@ public class ExpoPdfMarkupModule: Module {
         view.inkPointFormat = InkPointFormat(prop: format)
       }
 
-      Events("onPageChanged", "onLoadComplete", "onError", "onAnnotationsChanged", "onTextInputRequested")
+      Events(
+        "onPageChanged", "onPagePress", "onLoadComplete", "onError", "onAnnotationsChanged", "onTextInputRequested"
+      )
     }
   }
 

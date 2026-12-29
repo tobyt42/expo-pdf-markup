@@ -1,9 +1,11 @@
 import ExpoModulesCore
 import PDFKit
+import UIKit.UIGestureRecognizerSubclass
 
 class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let pdfView = PDFView()
   let onPageChanged = EventDispatcher()
+  let onPagePress = EventDispatcher()
   let onLoadComplete = EventDispatcher()
   let onError = EventDispatcher()
   let onAnnotationsChanged = EventDispatcher()
@@ -46,6 +48,24 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   var editingOverlayLayer: CAShapeLayer?
   var textTapGesture: UITapGestureRecognizer?
   var stampTapGesture: UITapGestureRecognizer?
+  var edgeTapsTurnPages = true {
+    didSet {
+      guard edgeTapsTurnPages != oldValue else { return }
+      pendingPagePress = nil
+      bookEdgeDoubleTapGesture?.isEnabled = edgeTapsTurnPages
+      bookTapGesture?.cancelsTouchesInView = edgeTapsTurnPages
+    }
+  }
+
+  private struct PagePress {
+    let document: PDFDocument
+    let page: Int
+    let point: CGPoint
+  }
+
+  private var pendingPagePress: PagePress?
+  let pagePressGesture = PagePressGestureRecognizer()
+  let pagePressDoubleTapGesture = UITapGestureRecognizer()
   var bookTapGesture: UITapGestureRecognizer?
   var bookPanGesture: UIPanGestureRecognizer?
   var bookEdgeDoubleTapGesture: UITapGestureRecognizer?
@@ -90,6 +110,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       inkOverlayProvider = provider
     }
     addSubview(pdfView)
+    installPagePressGestures()
     positionTouchObserver.delegate = self
     positionTouchObserver.cancelsTouchesInView = false
     addGestureRecognizer(positionTouchObserver)
@@ -160,6 +181,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   func loadPdf(from source: String) {
     guard source != currentSource else { return }
+    pendingPagePress = nil
     cancelPositionMove()
     positionFits.removeAll()
     cancelAreaMarkup()
@@ -297,6 +319,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   func setDisplayMode(_ mode: String) {
     let normalised = mode == "book" ? "book" : "continuous"
     guard normalised != displayMode else { return }
+    pendingPagePress = nil
     cancelPositionMove()
     positionFits.removeAll()
     cancelAreaMarkup()
@@ -312,6 +335,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
     // Clean up previous mode
     if previousMode != mode {
+      pendingPagePress = nil
       switch previousMode {
       case "ink": removeInkMode()
       case "eraser": removeEraserGesture()
@@ -401,21 +425,103 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     return nil
   }
 
+  // MARK: - Page presses
+
+  private func installPagePressGestures() {
+    pagePressGesture.addTarget(self, action: #selector(handlePagePressGesture(_:)))
+    pagePressGesture.onReset = { [weak self] in self?.pendingPagePress = nil }
+    pagePressDoubleTapGesture.numberOfTapsRequired = 2
+    pagePressDoubleTapGesture.addTarget(self, action: #selector(handlePagePressDoubleTapGesture(_:)))
+
+    for gesture in [pagePressGesture, pagePressDoubleTapGesture] {
+      gesture.delegate = self
+      gesture.cancelsTouchesInView = false
+      gesture.delaysTouchesEnded = false
+      // Observe PDFKit's touches from the containing view. PDFKit retains its own gestures.
+      addGestureRecognizer(gesture)
+    }
+  }
+
+  /// A double-tap only prevents the page press; PDFKit's own recognizers still handle zooming.
+  @objc private func handlePagePressDoubleTapGesture(_: UITapGestureRecognizer) {}
+
+  @objc func handlePagePressGesture(_ gesture: UITapGestureRecognizer) {
+    let press = pendingPagePress
+    pendingPagePress = nil
+    guard gesture.state == .ended, currentMode == "none",
+          let press, pdfView.document === press.document else { return }
+    onPagePress([
+      "page": press.page,
+      "point": ["x": press.point.x, "y": press.point.y],
+    ])
+  }
+
+  func discardPendingPagePress() {
+    pendingPagePress = nil
+  }
+
+  /// Capture the page and visible point when the tap is admitted, before waiting for a possible
+  /// double-tap. A key, page command or zoom may move the PDF while recognition is pending.
+  func preparePagePress(at location: CGPoint) -> Bool {
+    guard let document = pdfView.document,
+          let (page, point) = pagePressTarget(at: location) else { return false }
+    if pendingPagePress == nil {
+      pendingPagePress = PagePress(
+        document: document, page: document.index(for: page),
+        point: point.applying(AnnotationCoordinates(page: page).nativeToVisible)
+      )
+    }
+    return true
+  }
+
+  private func pagePressTarget(at location: CGPoint) -> (PDFPage, CGPoint)? {
+    // The book recognizer handles edge taps immediately, before this single-tap recognizer
+    // finishes waiting for a possible double-tap. Do not report the same tap as a press.
+    guard currentMode == "none",
+          pdfView.bounds.contains(location),
+          bookEdgeTurn(at: convert(location, from: pdfView)) == nil,
+          let page = pdfView.page(for: location, nearest: false) else { return nil }
+    let point = pdfView.convert(location, to: page)
+    guard page.bounds(for: pdfView.displayBox).contains(point),
+          !page.annotations.contains(where: { $0.type == "Link" && $0.bounds.contains(point) }) else { return nil }
+    return (page, point)
+  }
+
   // MARK: - UIGestureRecognizerDelegate
+
+  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    if gestureRecognizer === positionTouchObserver {
+      cancelPositionMove()
+      return false
+    }
+    // Exclude edge turns and PDF links before they get a chance to change the displayed page.
+    if gestureRecognizer === pagePressGesture {
+      return preparePagePress(at: touch.location(in: pdfView))
+    }
+    if gestureRecognizer === pagePressDoubleTapGesture {
+      return currentMode == "none"
+    }
+    return true
+  }
+
+  func gestureRecognizer(
+    _ gestureRecognizer: UIGestureRecognizer,
+    shouldRequireFailureOf otherGestureRecognizer: UIGestureRecognizer
+  ) -> Bool {
+    guard gestureRecognizer === pagePressGesture else { return false }
+    if otherGestureRecognizer === pagePressDoubleTapGesture { return true }
+    guard otherGestureRecognizer.view?.isDescendant(of: pdfView) == true else { return false }
+    // Recognized navigation and long-press gestures take priority over a page press.
+    return otherGestureRecognizer is UIPanGestureRecognizer ||
+      otherGestureRecognizer is UIPinchGestureRecognizer ||
+      otherGestureRecognizer is UILongPressGestureRecognizer
+  }
 
   func gestureRecognizer(
     _: UIGestureRecognizer,
     shouldRecognizeSimultaneouslyWith _: UIGestureRecognizer
   ) -> Bool {
     true
-  }
-
-  func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive _: UITouch) -> Bool {
-    if gestureRecognizer === positionTouchObserver {
-      cancelPositionMove()
-      return false
-    }
-    return true
   }
 
   // MARK: - Page change notification
@@ -440,5 +546,16 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       "pageHeight": bounds.height,
     ])
     updateEditingOverlay()
+  }
+}
+
+/// UIKit resets failed and cancelled taps without sending an action. Discard their captured point
+/// so the next tap can start with a fresh one.
+final class PagePressGestureRecognizer: UITapGestureRecognizer {
+  var onReset: (() -> Void)?
+
+  override func reset() {
+    super.reset()
+    onReset?()
   }
 }

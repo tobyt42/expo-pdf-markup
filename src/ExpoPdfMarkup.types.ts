@@ -161,6 +161,12 @@ export type ExpoPdfMarkupViewProps = {
    */
   displayMode?: DisplayMode;
   /**
+   * Enable taps near the left or right edge to turn pages in book mode. Defaults to `true`.
+   * When `false`, edge taps can report `onPagePress` and double-tap zoom works at the edges
+   * where supported. Swipes and hardware keys still turn pages. Can change while reading.
+   */
+  edgeTapsTurnPages?: boolean;
+  /**
    * 0-based page number to display. On Android and web, changing this scrolls to the top of the page.
    * When using the ref for precise navigation, avoid feeding `onPageChanged` back into this prop.
    */
@@ -209,6 +215,13 @@ export type ExpoPdfMarkupViewProps = {
   onPageChanged?: (event: {
     nativeEvent: { page: number; pageCount: number; pageWidth: number; pageHeight: number };
   }) => void;
+  /**
+   * Fired for a single tap on a page in view-only mode (`annotationMode="none"`). `page` is
+   * zero-based and `point` uses visible-page PDF points (origin at the bottom-left).
+   * Page turns, double-taps, drags, pinches, long presses and supported PDF link taps do not
+   * emit this event. Delivery may wait for the double-tap interval.
+   */
+  onPagePress?: (event: { nativeEvent: { page: number; point: AnnotationPoint } }) => void;
   /** Fired once the document has finished loading. */
   onLoadComplete?: (event: { nativeEvent: { pageCount: number } }) => void;
   /** Fired when the document fails to load. */
