@@ -34,13 +34,8 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
     private var savedScrollState: ContinuousPdfView.ScrollState? = null
     var useJsTextDialog: Boolean = false
 
-    private val annotationsChangeEmitter = AnnotationsChangeEmitter { json ->
-        pendingAnnotationsJson = json
-        onAnnotationsChanged(mapOf("annotations" to json))
-    }
-
     /** How ink points are written from the next edit on; changing it writes nothing. */
-    var inkPointFormat: InkPointFormat by annotationsChangeEmitter::inkPointFormat
+    var inkPointFormat: InkPointFormat by pdfView::inkPointFormat
 
     private var pendingTextPage: Int = -1
     private var pendingTextPoint: AnnotationPoint? = null
@@ -68,8 +63,9 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
                 )
             )
         }
-        pdfView.onAnnotationsChangedListener = {
-            emitAnnotationsChanged()
+        pdfView.onAnnotationsChangedListener = { json ->
+            pendingAnnotationsJson = json
+            onAnnotationsChanged(mapOf("annotations" to json))
         }
         pdfView.onTextInputRequested = { page, point, annotation ->
             if (useJsTextDialog) {
@@ -131,8 +127,12 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
     fun loadAnnotations(json: String?) {
         pendingAnnotationsJson = json
-        annotationsChangeEmitter.annotationsLoaded(json)?.let { pdfView.annotations = it }
+        pdfView.loadAnnotations(json)
     }
+
+    fun loadReadOnlyAnnotations(json: String?) = pdfView.loadReadOnlyAnnotations(json)
+
+    fun setReadOnlyAnnotationsOpacity(value: Double?) = pdfView.setReadOnlyAnnotationsOpacity(value)
 
     /** `"continuous"` (default) or `"book"`: one page at a time, turned sideways. */
     var displayMode: String = "continuous"
@@ -223,10 +223,6 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
 
     fun setStampSize(value: Double?) {
         pdfView.stampSize = value?.toFloat() ?: 48f
-    }
-
-    private fun emitAnnotationsChanged() {
-        annotationsChangeEmitter.annotationsChanged(pdfView.annotations)
     }
 
     fun provideTextInput(text: String?) {
