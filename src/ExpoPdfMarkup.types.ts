@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { StyleProp, ViewStyle } from 'react-native';
 
 /** Zero-origin visible-page points after page rotation, in PDF points with y increasing upward. */
@@ -116,7 +117,42 @@ export type TextInputRequest = {
  */
 export type DisplayMode = 'continuous' | 'book';
 
+/** Serializable view location, expressed in visible-page coordinates. */
+export type ViewPosition = {
+  /** 0-based page number. */
+  page: number;
+  /** The spot at the top-left of the view. May lie outside the page, e.g. in a margin. */
+  point: AnnotationPoint;
+  /** Relative zoom. 1 is the initial fit for the current display mode. */
+  zoom: number;
+};
+
+export type ShowPointOptions = {
+  page: number;
+  point: AnnotationPoint;
+  /** Distance below the top of the view, in view points. Defaults to 0. */
+  topInset?: number;
+  /** Defaults to false. */
+  animated?: boolean;
+};
+
+export type RestorePositionOptions = {
+  /** Defaults to false. */
+  animated?: boolean;
+};
+
+export type ExpoPdfMarkupViewRef = {
+  /** Shows a point while keeping the current zoom. Resolves false if the move cannot finish. */
+  showPoint(options: ShowPointOptions): Promise<boolean>;
+  /** Reads the current position, or null if no document is loaded. */
+  getPosition(): Promise<ViewPosition | null>;
+  /** Restores the location and relative zoom as closely as the layout allows. */
+  restorePosition(position: ViewPosition, options?: RestorePositionOptions): Promise<boolean>;
+};
+
 export type ExpoPdfMarkupViewProps = {
+  /** Optional ref for precise navigation and saving/restoring a view position. */
+  ref?: Ref<ExpoPdfMarkupViewRef>;
   /** Absolute local file path of the PDF to display. */
   source: string;
   /**
@@ -124,7 +160,10 @@ export type ExpoPdfMarkupViewProps = {
    * time. `page` and `onPageChanged` mean the same in both modes. Defaults to `'continuous'`.
    */
   displayMode?: DisplayMode;
-  /** 0-based page number to display. Can be used to restore scroll position on orientation change. */
+  /**
+   * 0-based page number to display. On Android and web, changing this scrolls to the top of the page.
+   * When using the ref for precise navigation, avoid feeding `onPageChanged` back into this prop.
+   */
   page?: number;
   /** Background colour shown behind the PDF pages. */
   backgroundColor?: string;
@@ -163,7 +202,10 @@ export type ExpoPdfMarkupViewProps = {
   stampText?: string;
   /** Side length, in PDF points, of the square bounding box for newly placed stamps. Defaults to 48. */
   stampSize?: number;
-  /** Fired when the visible page changes. */
+  /**
+   * Fired when the visible page changes, including during ref navigation.
+   * Updating `page` from this event can undo a precise landing on Android and web.
+   */
   onPageChanged?: (event: {
     nativeEvent: { page: number; pageCount: number; pageWidth: number; pageHeight: number };
   }) => void;

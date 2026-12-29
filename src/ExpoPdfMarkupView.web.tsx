@@ -6,6 +6,8 @@ import type {
   Annotation,
   AnnotationMode,
   ExpoPdfMarkupViewProps,
+  ShowPointOptions,
+  ViewPosition,
   TextAnnotation,
   TextInputRequest,
 } from './ExpoPdfMarkup.types';
@@ -17,6 +19,7 @@ import {
   hitTestAnnotation,
   newAnnotationId,
   parseAnnotationsOrEmpty,
+  pdfToCanvas,
   serializeAnnotations,
   translateAnnotation,
 } from './web/annotationUtils';
@@ -466,6 +469,62 @@ function PageView({
 /** Duration of the book mode slide, in ms. */
 const TURN_DURATION_MS = 250;
 
+type PositionMove = {
+  options: ShowPointOptions;
+  restoreZoom?: number;
+  resolve: (arrived: boolean) => void;
+  frame: number | null;
+};
+
+/** Read the page closest to the top of the viewport, including points in page margins. */
+function readViewPosition(
+  view: HTMLDivElement,
+  pageContainers: (HTMLDivElement | null)[],
+  metas: PdfPageMeta[],
+  zoom: number,
+  bookPage?: number
+): ViewPosition | null {
+  const viewRect = view.getBoundingClientRect();
+  const left = viewRect.left + view.clientLeft;
+  const top = viewRect.top + view.clientTop;
+  let nearest = Infinity;
+  let position: ViewPosition | null = null;
+  for (let page = 0; page < metas.length; page++) {
+    if (bookPage !== undefined && bookPage !== page) continue;
+    const container = pageContainers[page];
+    const meta = metas[page]!;
+    if (!container) continue;
+    const rect = container.getBoundingClientRect();
+    const distance = Math.max(0, rect.top - top, top - rect.bottom);
+    if (distance >= nearest) continue;
+    nearest = distance;
+    position = {
+      page,
+      point: canvasToPdf(left - rect.left, top - rect.top, meta.scale * zoom, meta.pdfHeight),
+      zoom,
+    };
+    if (distance === 0) break;
+  }
+  return position;
+}
+
+function clampScroll(value: number, extent: number, viewport: number): number {
+  return Math.max(0, Math.min(value, extent - viewport));
+}
+
+/** Scrolling can expose a classic scrollbar, changing the content box before ResizeObserver fires. */
+function isCurrentLayout(view: HTMLDivElement, size: { width: number; height: number }): boolean {
+  const style = window.getComputedStyle(view);
+  const width =
+    view.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0);
+  const height =
+    view.clientHeight -
+    (parseFloat(style.paddingTop) || 0) -
+    (parseFloat(style.paddingBottom) || 0);
+  // clientWidth/Height are rounded to whole CSS pixels, unlike ResizeObserver contentRect.
+  return Math.abs(width - size.width) <= 1 && Math.abs(height - size.height) <= 1;
+}
+
 type BookGesture = {
   startX: number;
   startY: number;
@@ -480,6 +539,7 @@ type BookGesture = {
 
 export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const {
+    ref,
     source,
     displayMode = 'continuous',
     page: propPage,
@@ -513,6 +573,27 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const loadingSourceRef = React.useRef<string | null>(null);
   const [zoomLevel, setZoomLevel] = React.useState(1);
   const zoomRef = React.useRef(1);
+  const zoomFrameRef = React.useRef<number | null>(null);
+  const pendingPositionMoveRef = React.useRef<PositionMove | null>(null);
+  const [positionMove, setPositionMove] = React.useState<PositionMove | null>(null);
+
+  const completePositionMove = React.useCallback((arrived: boolean) => {
+    const move = pendingPositionMoveRef.current;
+    if (!move) return;
+    pendingPositionMoveRef.current = null;
+    if (move.frame != null) cancelAnimationFrame(move.frame);
+    move.resolve(arrived);
+  }, []);
+
+  const cancelPositionMove = React.useCallback(
+    () => completePositionMove(false),
+    [completePositionMove]
+  );
+
+  const cancelZoomFrame = React.useCallback(() => {
+    if (zoomFrameRef.current != null) cancelAnimationFrame(zoomFrameRef.current);
+    zoomFrameRef.current = null;
+  }, []);
 
   // The page the reader is on, shared by both modes so switching mode keeps it. The ref is read
   // by the turn path, so quick turns in a row see the latest page before React re-renders.
@@ -601,13 +682,16 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       zoomRef.current = clamped;
       setZoomLevel(clamped);
       // Apply after React re-renders so the CSS zoom is in effect before we set scroll.
-      requestAnimationFrame(() => {
+      cancelZoomFrame();
+      zoomFrameRef.current = requestAnimationFrame(() => {
+        zoomFrameRef.current = null;
         el!.scrollLeft = Math.max(0, nextScrollLeft);
         el!.scrollTop = Math.max(0, nextScrollTop);
       });
     }
 
     function onWheel(e: WheelEvent) {
+      cancelPositionMove();
       if (!e.ctrlKey) return;
       e.preventDefault();
       const rect = el!.getBoundingClientRect();
@@ -624,6 +708,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
 
     function onTouchStart(e: TouchEvent) {
+      cancelPositionMove();
       if (e.touches.length !== 2) return;
       const rect = el!.getBoundingClientRect();
       pinchStart = {
@@ -656,8 +741,9 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       el.removeEventListener('touchmove', onTouchMove);
       el.removeEventListener('touchend', onTouchEnd);
       el.removeEventListener('touchcancel', onTouchEnd);
+      cancelZoomFrame();
     };
-  }, []);
+  }, [cancelPositionMove, cancelZoomFrame]);
 
   // Load the PDF once the view has a size. Page layout is derived from the page sizes, so
   // resizing the view re-lays out the pages without reloading the document, even when it comes
@@ -698,7 +784,6 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         setDoc(loadedDoc);
         setPageSizes(sizes);
         pageContainerRefs.current = new Array(loadedDoc.numPages).fill(null);
-        onLoadComplete?.({ nativeEvent: { pageCount: loadedDoc.numPages } });
       } catch (err) {
         if (!cancelled) {
           onError?.({
@@ -723,8 +808,14 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   React.useEffect(() => {
     const last = laidOutRef.current;
     laidOutRef.current = { doc, width: containerWidth };
-    if (!doc || isBook || last.doc !== doc) return;
-    if (containerWidth <= 0 || containerWidth === last.width) return;
+    if (!doc) return;
+    if (last.doc !== doc) {
+      // The imperative ref can move the document as soon as the host receives this event.
+      // Wait until React has committed the page containers and the ref's new handle.
+      onLoadComplete?.({ nativeEvent: { pageCount: doc.numPages } });
+      return;
+    }
+    if (isBook || containerWidth <= 0 || containerWidth === last.width) return;
     lastReportedPageRef.current = -1;
     onLoadComplete?.({ nativeEvent: { pageCount: doc.numPages } });
   }, [doc, containerWidth, isBook]); // intentionally omit callbacks — only a resize fires these
@@ -756,6 +847,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }, []);
 
   const resetZoom = React.useCallback(() => {
+    cancelZoomFrame();
     if (zoomRef.current === 1) return;
     zoomRef.current = 1;
     setZoomLevel(1);
@@ -764,7 +856,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       el.scrollLeft = 0;
       el.scrollTop = 0;
     }
-  }, []);
+  }, [cancelZoomFrame]);
 
   /** Shows `page` straight away, with no slide, and reports it. */
   const showBookPage = React.useCallback(
@@ -808,6 +900,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
    */
   const turnPage = React.useCallback(
     (direction: TurnDirection) => {
+      cancelPositionMove();
       if (!isBook || pageCount === 0) return;
       finishPendingTurn();
       const wasZoomed = zoomRef.current !== 1;
@@ -838,6 +931,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       isBook,
       pageCount,
       containerWidth,
+      cancelPositionMove,
       finishPendingTurn,
       resetZoom,
       bounce,
@@ -847,6 +941,136 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   );
 
   React.useEffect(() => clearTurnTimer, [clearTurnTimer]);
+
+  // A move targets the layout committed by React, including any newly selected book page or zoom.
+  const getPosition = () => {
+    const el = scrollContainerRef.current;
+    if (!el || !doc || loadedSourceRef.current !== source) return null;
+    return readViewPosition(
+      el,
+      pageContainerRefs.current,
+      pageMetas,
+      zoomLevel,
+      isBook ? currentPage : undefined
+    );
+  };
+
+  function moveToPoint(options: ShowPointOptions, restoreZoom?: number): Promise<boolean> {
+    cancelPositionMove();
+    const { page, point, topInset = 0 } = options;
+    if (
+      !doc ||
+      loadedSourceRef.current !== source ||
+      !Number.isInteger(page) ||
+      !pageMetas[page] ||
+      !Number.isFinite(point.x) ||
+      !Number.isFinite(point.y) ||
+      !Number.isFinite(topInset) ||
+      (restoreZoom !== undefined && (!Number.isFinite(restoreZoom) || restoreZoom <= 0))
+    ) {
+      return Promise.resolve(false);
+    }
+    cancelZoomFrame();
+    return new Promise<boolean>((resolve) => {
+      const move = {
+        options: { ...options, point: { ...point } },
+        restoreZoom,
+        resolve,
+        frame: null,
+      };
+      pendingPositionMoveRef.current = move;
+      setPositionMove(move);
+      if (restoreZoom !== undefined) {
+        const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, restoreZoom));
+        zoomRef.current = zoom;
+        setZoomLevel(zoom);
+      }
+      if (isBook) showBookPage(page);
+    });
+  }
+
+  React.useImperativeHandle(ref, () => ({
+    showPoint: (options) => moveToPoint(options),
+    getPosition: async () => {
+      cancelPositionMove();
+      return getPosition();
+    },
+    restorePosition: (position, options) =>
+      moveToPoint(
+        { page: position.page, point: position.point, animated: options?.animated },
+        position.zoom
+      ),
+  }));
+
+  // Source, mode, new page commands and unmount interrupt a running move.
+  React.useLayoutEffect(
+    () => cancelPositionMove,
+    [source, isBook, propPage, doc, cancelPositionMove]
+  );
+  // A move may wait for a new layout, but a resize during active animation interrupts it.
+  React.useLayoutEffect(() => {
+    if (pendingPositionMoveRef.current?.frame != null) cancelPositionMove();
+  }, [containerSize, cancelPositionMove]);
+
+  React.useLayoutEffect(() => {
+    const move = pendingPositionMoveRef.current;
+    if (!move || move !== positionMove || move.frame != null) return;
+    const el = scrollContainerRef.current;
+    const { page, point, topInset = 0, animated = false } = move.options;
+    const meta = pageMetas[page];
+    const target = pageContainerRefs.current[page];
+    if (!el || !target || !meta || el.clientWidth === 0 || el.clientHeight === 0) {
+      completePositionMove(false);
+      return;
+    }
+    if (!isCurrentLayout(el, containerSize)) return;
+    const viewRect = el.getBoundingClientRect();
+    const pageRect = target.getBoundingClientRect();
+    const offset = pdfToCanvas(point.x, point.y, meta.scale * zoomLevel, meta.pdfHeight);
+    const x = pageRect.left - viewRect.left - el.clientLeft + offset.x;
+    const y = pageRect.top - viewRect.top - el.clientTop + offset.y;
+    const startLeft = el.scrollLeft;
+    const startTop = el.scrollTop;
+    // showPoint pans sideways just enough to expose the point; restoring always aligns it to the left.
+    const deltaX = move.restoreZoom !== undefined ? x : x < 0 ? x : Math.max(0, x - el.clientWidth);
+    const fitBook = isBook && zoomLevel === 1;
+    const endLeft = fitBook ? 0 : clampScroll(startLeft + deltaX, el.scrollWidth, el.clientWidth);
+    const endTop = fitBook
+      ? 0
+      : clampScroll(startTop + y - topInset, el.scrollHeight, el.clientHeight);
+
+    const finish = () => {
+      el.scrollLeft = endLeft;
+      el.scrollTop = endTop;
+      completePositionMove(true);
+      if (!isBook) {
+        const landed = readViewPosition(el, pageContainerRefs.current, pageMetas, zoomLevel);
+        if (landed) reportPage(landed.page);
+      }
+    };
+    if (
+      !animated ||
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
+      (startLeft === endLeft && startTop === endTop)
+    ) {
+      finish();
+      return;
+    }
+    const started = performance.now();
+    const animate = (now: number) => {
+      if (pendingPositionMoveRef.current !== move) return;
+      const fraction = Math.max(0, Math.min(1, (now - started) / TURN_DURATION_MS));
+      if (fraction === 1) {
+        finish();
+        return;
+      }
+      const eased = 1 - (1 - fraction) ** 3;
+      el.scrollLeft = startLeft + eased * (endLeft - startLeft);
+      el.scrollTop = startTop + eased * (endTop - startTop);
+      move.frame = requestAnimationFrame(animate);
+    };
+    move.frame = requestAnimationFrame(animate);
+  }, [positionMove, pageMetas, zoomLevel, isBook, containerSize, reportPage, completePositionMove]);
 
   // Hardware keys and page-turner pedals turn the page in book mode.
   React.useEffect(() => {
@@ -891,7 +1115,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
 
   // Go to propPage
   React.useEffect(() => {
-    if (propPage == null || !doc) return;
+    // A precise move issued from onLoadComplete takes precedence over the initial page.
+    if (propPage == null || !doc || pendingPositionMoveRef.current) return;
     if (isBook) {
       if (propPage < 0 || propPage >= pageSizes.length) return;
       // `page` is a one-shot command, so acting on it here is the event, not derived state.
@@ -1138,6 +1363,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
           : { overflowY: 'scroll', overflowX: 'auto' }),
         ...styleObj,
       }}
+      onPointerDownCapture={cancelPositionMove}
       onPointerDown={isBook ? handleBookPointerDown : undefined}
       onPointerMove={isBook ? handleBookPointerMove : undefined}
       onPointerUp={isBook ? handleBookPointerUp : undefined}
