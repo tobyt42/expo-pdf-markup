@@ -5,6 +5,7 @@ import * as React from 'react';
 import type {
   Annotation,
   AnnotationMode,
+  AnnotationPoint,
   ExpoPdfMarkupViewProps,
   ShowPointOptions,
   ViewPosition,
@@ -524,6 +525,9 @@ function PageView({
 
 /** Duration of the book mode slide, in ms. */
 const TURN_DURATION_MS = 250;
+const MAX_PRESS_DURATION_MS = 500;
+const DOUBLE_TAP_INTERVAL_MS = 300;
+const DOUBLE_TAP_SLOP_PX = 25;
 
 type PositionMove = {
   options: ShowPointOptions;
@@ -588,17 +592,33 @@ function isCurrentLayout(view: HTMLDivElement, size: { width: number; height: nu
   return Math.abs(width - size.width) <= 1 && Math.abs(height - size.height) <= 1;
 }
 
-type BookGesture = {
+type PageGesture = {
+  startedAt: number;
+  reportPress: boolean;
   startX: number;
   startY: number;
   lastX: number;
   lastY: number;
-  /** `'turn'` drags the page sideways; `'pan'` scrolls a zoomed page. */
-  kind: 'turn' | 'pan';
+  /** Book turns drag sideways, book pans scroll a zoomed page, and continuous presses just observe. */
+  kind: 'turn' | 'pan' | 'press';
   moved: boolean;
   /** Recent positions, oldest first, for the speed at release. */
   samples: PointerSample[];
 };
+
+type PendingPagePress = {
+  page: number;
+  point: AnnotationPoint;
+  clientX: number;
+  clientY: number;
+  timeStamp: number;
+  waitingForSecondUp: boolean;
+  timer: ReturnType<typeof setTimeout>;
+};
+
+function containsPoint(rect: DOMRect, x: number, y: number): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
 
 export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const {
@@ -618,6 +638,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     stampText,
     stampSize = 48,
     onPageChanged,
+    onPagePress,
+    edgeTapsTurnPages = true,
     onLoadComplete,
     onError,
     onAnnotationsChanged,
@@ -691,8 +713,23 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const turnTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnFrameRef = React.useRef<number | null>(null);
   const pendingTurnRef = React.useRef<number | null>(null);
-  const gestureRef = React.useRef<BookGesture | null>(null);
+  const gestureRef = React.useRef<PageGesture | null>(null);
   const activePointersRef = React.useRef(new Set<number>());
+  const pendingPressRef = React.useRef<PendingPagePress | null>(null);
+  const onPagePressRef = React.useRef(onPagePress);
+
+  const cancelPagePress = React.useCallback(() => {
+    if (pendingPressRef.current) clearTimeout(pendingPressRef.current.timer);
+    pendingPressRef.current = null;
+    if (gestureRef.current) gestureRef.current.reportPress = false;
+  }, []);
+
+  React.useEffect(() => {
+    onPagePressRef.current = onPagePress;
+    if (!onPagePress) cancelPagePress();
+  }, [onPagePress, cancelPagePress]);
+
+  React.useEffect(() => cancelPagePress, [source, displayMode, annotationMode, cancelPagePress]);
 
   const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
   // Continuous mode ignores the view's height, so a height change doesn't re-lay it out.
@@ -1285,10 +1322,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }, [isBook, doc, pageMetas, reportPage]);
 
   // -------------------------------------------------------------------------
-  // Book mode gestures: swipes and edge taps
+  // Pointer gestures: page presses, book swipes and edge taps
   // -------------------------------------------------------------------------
 
-  function cancelBookGesture() {
+  function cancelPointerGesture() {
+    if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
     const gesture = gestureRef.current;
     gestureRef.current = null;
     if (gesture?.kind === 'turn' && slideOffsetRef.current !== 0 && turnTimerRef.current == null) {
@@ -1296,17 +1334,25 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
   }
 
-  function handleBookPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    if (!isBook && !onPagePress) return;
     activePointersRef.current.add(e.pointerId);
     if (activePointersRef.current.size > 1) {
       // A second finger means a pinch, never a turn.
-      cancelBookGesture();
+      cancelPointerGesture();
       return;
     }
     if (e.button !== 0 || annotationMode !== 'none') return;
-    const kind = canGestureTurn(annotationMode, zoomRef.current) ? 'turn' : 'pan';
+    const kind = !isBook
+      ? 'press'
+      : canGestureTurn(annotationMode, zoomRef.current)
+        ? 'turn'
+        : 'pan';
     if (kind === 'turn') finishPendingTurn();
+    if (onPagePress && e.isPrimary) checkSecondTap(e);
     gestureRef.current = {
+      startedAt: e.timeStamp,
+      reportPress: !!onPagePress && e.isPrimary,
       startX: e.clientX,
       startY: e.clientY,
       lastX: e.clientX,
@@ -1315,6 +1361,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       moved: false,
       samples: [{ x: e.clientX, t: e.timeStamp }],
     };
+    if (!isBook) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
@@ -1322,19 +1369,22 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
   }
 
-  function handleBookPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
     const gesture = gestureRef.current;
     if (!gesture) return;
     const dx = e.clientX - gesture.startX;
     const dy = e.clientY - gesture.startY;
-    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) gesture.moved = true;
+    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) {
+      gesture.moved = true;
+      if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
+    }
     if (gesture.kind === 'pan') {
       const el = scrollContainerRef.current;
       if (el) {
         el.scrollLeft -= e.clientX - gesture.lastX;
         el.scrollTop -= e.clientY - gesture.lastY;
       }
-    } else if (gesture.moved) {
+    } else if (gesture.kind === 'turn' && gesture.moved) {
       // Past either end the page follows the finger only part of the way.
       const blocked = resolveTurn(currentPageRef.current, dx < 0 ? 'next' : 'previous', pageCount);
       setSlideOffset(blocked == null ? dx * EDGE_RESISTANCE : dx, false);
@@ -1345,28 +1395,119 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     if (gesture.samples.length > 20) gesture.samples.shift();
   }
 
-  function handleBookPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+  function reportPagePress(e: React.PointerEvent<HTMLDivElement>, gesture: PageGesture) {
+    if (!onPagePress || !gesture.reportPress || annotationMode !== 'none') return false;
+    if (e.timeStamp - gesture.startedAt >= MAX_PRESS_DURATION_MS) return false;
+    if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX)
+      return false;
+    const pages = isBook ? [currentPageRef.current] : pageMetas.keys();
+    for (const page of pages) {
+      const rect = pageContainerRefs.current[page]?.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (
+        !containsPoint(rect, e.clientX, e.clientY) ||
+        !containsPoint(rect, gesture.startX, gesture.startY)
+      )
+        continue;
+      const meta = pageMetas[page]!;
+      // DOM measurements include zoom and scrolling, while PDF.js supplies visible page dimensions
+      // after rotation and cropping. Normalize the tap to that displayed rectangle.
+      const point = {
+        x: ((e.clientX - rect.left) * meta.pdfWidth) / rect.width,
+        y: ((rect.bottom - e.clientY) * meta.pdfHeight) / rect.height,
+      };
+      queuePagePress(page, point, e);
+      return true;
+    }
+    return false;
+  }
+
+  function flushPendingPagePress() {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingPressRef.current = null;
+    onPagePressRef.current?.({ nativeEvent: { page: pending.page, point: pending.point } });
+  }
+
+  // A second touch must begin within the double-tap interval. Hold the first report until
+  // that touch becomes a tap, drag or long press, even if its release falls after the interval.
+  function checkSecondTap(e: React.PointerEvent<HTMLDivElement>) {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    const rect = pageContainerRefs.current[pending.page]?.getBoundingClientRect();
+    if (
+      (!isBook || currentPageRef.current === pending.page) &&
+      rect &&
+      containsPoint(rect, e.clientX, e.clientY) &&
+      e.timeStamp - pending.timeStamp <= DOUBLE_TAP_INTERVAL_MS &&
+      Math.hypot(e.clientX - pending.clientX, e.clientY - pending.clientY) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      clearTimeout(pending.timer);
+      pending.waitingForSecondUp = true;
+      pending.timer = setTimeout(flushPendingPagePress, MAX_PRESS_DURATION_MS);
+    } else {
+      flushPendingPagePress();
+    }
+  }
+
+  // Delay reporting a press until we know it wasn't the first half of a double-tap. This
+  // observes the gesture without delaying book-mode turns or affecting scrolling and zoom.
+  function queuePagePress(
+    page: number,
+    point: AnnotationPoint,
+    e: React.PointerEvent<HTMLDivElement>
+  ) {
+    const pending = pendingPressRef.current;
+    if (pending?.waitingForSecondUp && pending.page === page) {
+      clearTimeout(pending.timer);
+      pendingPressRef.current = null;
+      return;
+    }
+    flushPendingPagePress();
+    pendingPressRef.current = {
+      page,
+      point,
+      clientX: e.clientX,
+      clientY: e.clientY,
+      timeStamp: e.timeStamp,
+      waitingForSecondUp: false,
+      timer: setTimeout(flushPendingPagePress, DOUBLE_TAP_INTERVAL_MS),
+    };
+  }
+
+  function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
     activePointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
     gestureRef.current = null;
-    if (!gesture || gesture.kind === 'pan') return;
+    if (!gesture) return;
     const dx = e.clientX - gesture.startX;
     const dy = e.clientY - gesture.startY;
     if (!gesture.moved) {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const direction = classifyTap(e.clientX - rect.left, containerWidth);
-      if (direction) turnPage(direction);
+      if (gesture.kind === 'turn' && edgeTapsTurnPages) {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const direction = classifyTap(e.clientX - rect.left, containerWidth);
+        if (direction) {
+          if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
+          turnPage(direction);
+          return;
+        }
+      }
+      if (!reportPagePress(e, gesture) && pendingPressRef.current?.waitingForSecondUp) {
+        flushPendingPagePress();
+      }
       return;
     }
+    if (gesture.kind !== 'turn') return;
     gesture.samples.push({ x: e.clientX, t: e.timeStamp });
     const direction = classifySwipe(dx, dy, containerWidth, releaseVelocityX(gesture.samples));
     if (direction) turnPage(direction);
     else if (slideOffsetRef.current !== 0) setSlideOffset(0, true);
   }
 
-  function handleBookPointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+  function handlePointerCancel(e: React.PointerEvent<HTMLDivElement>) {
     activePointersRef.current.delete(e.pointerId);
-    cancelBookGesture();
+    cancelPointerGesture();
   }
 
   const handleAnnotationAdded = React.useCallback(
@@ -1502,10 +1643,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         ...styleObj,
       }}
       onPointerDownCapture={cancelPositionMove}
-      onPointerDown={isBook ? handleBookPointerDown : undefined}
-      onPointerMove={isBook ? handleBookPointerMove : undefined}
-      onPointerUp={isBook ? handleBookPointerUp : undefined}
-      onPointerCancel={isBook ? handleBookPointerCancel : undefined}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerCancel}
+      onPointerLeave={!isBook ? handlePointerCancel : undefined}
     >
       <div style={{ zoom: zoomLevel }}>
         {isBook ? (

@@ -20,6 +20,7 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
     }
 
     private val onPageChanged by EventDispatcher()
+    private val onPagePress by EventDispatcher()
     private val onLoadComplete by EventDispatcher()
     private val onError by EventDispatcher()
     private val onAnnotationsChanged by EventDispatcher()
@@ -62,6 +63,9 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
                     "pageHeight" to pageHeight
                 )
             )
+        }
+        pdfView.onPagePressListener = { page, point ->
+            onPagePress(mapOf("page" to page, "point" to mapOf("x" to point.x, "y" to point.y)))
         }
         pdfView.onAnnotationsChangedListener = { json ->
             pendingAnnotationsJson = json
@@ -216,6 +220,10 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
      * onPageChanged as a swipe or edge tap. No-op in continuous mode.
      */
     fun turnPage(direction: BookTurnPolicy.Direction): Boolean = pdfView.turnPage(direction)
+
+    fun setEdgeTapsTurnPages(enabled: Boolean?) {
+        pdfView.edgeTapsTurnPages = enabled ?: true
+    }
 
     fun setAnnotationMode(mode: String?) {
         pdfView.annotationMode = mode ?: "none"

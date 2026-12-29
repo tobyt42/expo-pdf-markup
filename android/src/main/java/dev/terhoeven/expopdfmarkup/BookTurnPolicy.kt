@@ -35,9 +35,14 @@ object BookTurnPolicy {
         scale: Float,
         x: Float,
         viewWidth: Float,
-        density: Float
+        density: Float,
+        edgeTapsTurnPages: Boolean = true
     ): Direction? {
-        if (!touchCanTurn(annotationMode, scale) || viewWidth <= 0f) return null
+        if (!edgeTapsTurnPages || !touchCanTurn(annotationMode, scale) ||
+            viewWidth <= 0f
+        ) {
+            return null
+        }
         val zone = edgeZoneWidth(viewWidth, density)
         return when {
             x < zone -> Direction.PREVIOUS
@@ -47,18 +52,10 @@ object BookTurnPolicy {
     }
 
     /**
-     * Whether a double-tap at [x] zooms. Where an edge tap would turn, the
-     * first tap of the pair has already turned the page, so the second is
-     * swallowed: a double-tap zooms only in the middle region, or anywhere
-     * while edge taps can't turn (zoomed in or with a markup tool active).
+     * Where an edge tap would turn, the first tap of a double-tap has already
+     * turned the page, so the second is swallowed. Otherwise double-tap zooms.
      */
-    fun doubleTapZooms(
-        annotationMode: String,
-        scale: Float,
-        x: Float,
-        viewWidth: Float,
-        density: Float
-    ): Boolean = edgeTapTurnFor(annotationMode, scale, x, viewWidth, density) == null
+    fun doubleTapZooms(edgeTurn: Direction?): Boolean = edgeTurn == null
 
     /**
      * Swipes and edge taps turn the page only with no markup tool active,

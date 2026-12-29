@@ -115,9 +115,29 @@ function view(): HTMLElement {
   return container.firstElementChild as HTMLElement;
 }
 
-function pointer(type: string, x: number, y: number, target: Element = view()) {
+/** jsdom does not lay out pages. Supply the measured rectangle a browser would give the view. */
+function mockPageBounds(
+  pageIndex: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number
+) {
+  const page = view().querySelector(`[data-pdf-page="${pageIndex}"]`) as HTMLElement;
+  jest.spyOn(page, 'getBoundingClientRect').mockReturnValue({
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+  } as DOMRect);
+  return page;
+}
+
+function pointer(type: string, x: number, y: number, target: Element = view(), pointerId = 1) {
   const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
-  Object.assign(event, { pointerId: 1, pointerType: 'touch', isPrimary: true });
+  Object.assign(event, { pointerId, pointerType: 'touch', isPrimary: pointerId === 1 });
   // jsdom stamps events with the real clock; follow the fake one so a drag's speed is controlled.
   Object.defineProperty(event, 'timeStamp', { value: Date.now() });
   act(() => {
@@ -1030,6 +1050,216 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     expect(view().querySelectorAll('[data-pdf-page]')).toHaveLength(5);
     expect(view().querySelector('[data-book-slot]')).toBeNull();
     expect(view().style.overflowY).toBe('scroll');
+  });
+
+  it('reports the visible-page point of a tap on a scrolled continuous page', async () => {
+    setPageCount(3, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ onPagePress });
+    const page = mockPageBounds(1, 20, 80, 400, 500);
+
+    tap(60, 480, page);
+
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 1, point: { x: 80, y: 200 } },
+    });
+  });
+
+  // PDF.js reports the viewport dimensions of the rotated crop box; the view must use that
+  // visible-page rectangle, even for a nonzero crop origin or a landscape rotation.
+  it.each([
+    {
+      name: 'rotated',
+      width: 1000,
+      height: 800,
+      top: 140,
+      cssHeight: 320,
+      x: 32,
+      y: 412,
+      point: { x: 80, y: 120 },
+    },
+    {
+      name: 'cropped',
+      width: 600,
+      height: 840,
+      top: 20,
+      cssHeight: 560,
+      x: 60,
+      y: 500,
+      point: { x: 90, y: 120 },
+    },
+  ])(
+    'reports coordinates in the $name page viewport',
+    async ({ width, height, top, cssHeight, x, y, point }) => {
+      setPageCount(1, width, height);
+      const onPagePress = jest.fn();
+      await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress });
+      const page = mockPageBounds(0, 0, top, 400, cssHeight);
+      expect(page.style.width).toBe('400px');
+      expect(page.style.height).toBe(`${cssHeight}px`);
+
+      tap(x, y);
+      expect(onPagePress).toHaveBeenCalledWith({ nativeEvent: { page: 0, point } });
+    }
+  );
+
+  it.each(['continuous', 'book'] as const)(
+    'reports the same visible-page point after zooming in %s mode',
+    async (displayMode) => {
+      setPageCount(1, 800, 1000);
+      const onPagePress = jest.fn();
+      await render({ displayMode, onPagePress });
+      act(() => {
+        view().dispatchEvent(
+          new WheelEvent('wheel', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            deltaY: -100,
+            clientX: 200,
+            clientY: 300,
+          })
+        );
+      });
+      finishAnimations();
+      // One 10% zoom step, with the pointer as the zoom origin, scrolls the content to (20, 30).
+      const top = displayMode === 'book' ? 25 : -30;
+      mockPageBounds(0, -20, top, 440, 550);
+
+      tap(24, top + 440);
+      expect(onPagePress).toHaveBeenCalledTimes(1);
+      expect(onPagePress).toHaveBeenCalledWith({
+        nativeEvent: { page: 0, point: { x: 80, y: 200 } },
+      });
+    }
+  );
+
+  it('switches edge taps between navigation and page presses without moving the view', async () => {
+    setPageCount(3, 800, 1000);
+    const onPagePress = jest.fn();
+    const onPageChanged = jest.fn();
+    await render({ displayMode: 'book', onPagePress, onPageChanged });
+    mockPageBounds(0, 0, 50, 400, 500);
+    tap(380);
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).not.toHaveBeenCalled();
+
+    await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress, onPageChanged });
+    expect(shownPage()).toBe(1);
+    mockPageBounds(1, 0, 50, 400, 500);
+    tap(380);
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 1, point: { x: 760, y: 500 } },
+    });
+
+    swipe(300, 100);
+    expect(shownPage()).toBe(2);
+    press('ArrowLeft');
+    expect(shownPage()).toBe(1);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+
+    await render({ displayMode: 'book', edgeTapsTurnPages: true, onPagePress, onPageChanged });
+    tap(20);
+    expect(shownPage()).toBe(0);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['continuous', 'book'] as const)(
+    'reports only an ordinary single tap in %s mode',
+    async (displayMode) => {
+      setPageCount(3, 800, 1000);
+      const onPagePress = jest.fn();
+      const props = { displayMode, edgeTapsTurnPages: false, onPagePress };
+      await render(props);
+      const page = mockPageBounds(0, 0, 50, 400, 500);
+
+      // Two nearby edge taps within the double-tap interval.
+      pointer('pointerdown', 380, 300);
+      pointer('pointerup', 380, 300);
+      act(() => jest.advanceTimersByTime(100));
+      pointer('pointerdown', 381, 301);
+      pointer('pointerup', 381, 301);
+      finishAnimations();
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      // A drag returning to its origin, a long press, a pinch, cancellation and blank space.
+      pointer('pointerdown', 200, 300);
+      pointer('pointermove', 200, 380);
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      act(() => jest.advanceTimersByTime(700));
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      pointer('pointerdown', 180, 300, view(), 2);
+      pointer('pointermove', 160, 300, view(), 2);
+      pointer('pointerup', 160, 300, view(), 2);
+      pointer('pointerup', 200, 300);
+      pointer('pointerdown', 200, 300);
+      pointer('pointercancel', 200, 300);
+      tap(200, 20);
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      await render({ ...props, annotationMode: 'move' });
+      tap(200, 300, page.querySelector('[data-pdf-layer="annotations"]')!);
+      expect(onPagePress).not.toHaveBeenCalled();
+
+      await render(props);
+      tap(200, 300);
+      expect(onPagePress).toHaveBeenCalledTimes(1);
+      expect(onPagePress).toHaveBeenCalledWith({
+        nativeEvent: { page: 0, point: { x: 400, y: 500 } },
+      });
+    }
+  );
+
+  it('uses the second touch-down to recognize a double tap across the timer boundary', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 380, 300);
+    pointer('pointerup', 380, 300);
+    act(() => jest.advanceTimersByTime(280));
+    pointer('pointerdown', 381, 301);
+    act(() => jest.advanceTimersByTime(80));
+    expect(onPagePress).not.toHaveBeenCalled();
+    pointer('pointerup', 381, 301);
+    finishAnimations();
+    expect(onPagePress).not.toHaveBeenCalled();
+
+    tap(200, 300);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports distinct quick taps and a single tap followed by a drag', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    tap(300, 300);
+    expect(onPagePress.mock.calls.map(([event]) => event.nativeEvent.point)).toEqual([
+      { x: 200, y: 500 },
+      { x: 600, y: 500 },
+    ]);
+    onPagePress.mockClear();
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    drag(100, 200);
+    finishAnimations();
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 0, point: { x: 200, y: 500 } },
+    });
   });
 
   describe('hardware keys', () => {

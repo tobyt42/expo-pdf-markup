@@ -212,6 +212,33 @@ unreadable JSON also clears it. These props work on iOS, Android and web in both
 
 The example app includes a sample read-only layer, a layer swap button and an opacity toggle.
 
+### Page taps and book navigation
+
+Use `onPagePress` to receive a single tap on a PDF page on iOS, Android or web,
+in continuous or book mode. The event is delivered in view-only mode (`annotationMode="none"`).
+It contains the zero-based page index and a point in [visible-page coordinates](docs/annotation-coordinates.md),
+with the origin at the bottom-left and units in PDF points.
+
+```tsx
+<ExpoPdfMarkupView
+  source={pdfPath}
+  displayMode="book"
+  edgeTapsTurnPages={false}
+  onPagePress={({ nativeEvent: { page, point } }) => {
+    console.log(page, point.x, point.y);
+  }}
+/>
+```
+
+Page-turn taps, double-taps, drags, swipes, pinches, long presses, taps outside a page,
+active annotation tools and taps that follow supported PDF links do not emit `onPagePress`.
+Single-tap delivery may wait for the platform's double-tap interval.
+
+`edgeTapsTurnPages` defaults to `true` and applies only in book mode. Set it to `false`
+to allow ordinary page taps at the edges and double-tap zoom there where supported.
+Swipes and hardware keys still turn pages. You can toggle the prop while a document is open
+without moving the view. Host apps on iOS and Android need a native rebuild to use these props.
+
 ## Development
 
 This module uses the [Expo Modules API](https://docs.expo.dev/modules/overview/). The `example` directory contains a test app.

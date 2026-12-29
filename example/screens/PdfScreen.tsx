@@ -1,6 +1,7 @@
 import { ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
 import type {
   AnnotationMode,
+  AnnotationPoint,
   DisplayMode,
   ExpoPdfMarkupViewRef,
   StampDefinition,
@@ -103,6 +104,8 @@ export default function PdfScreen({
 
   const [displayMode, setDisplayMode] = useState<DisplayMode>('continuous');
   const [pageReadout, setPageReadout] = useState<PageReadout | null>(null);
+  const [edgeTapsTurnPages, setEdgeTapsTurnPages] = useState(true);
+  const [pagePress, setPagePress] = useState<{ page: number; point: AnnotationPoint } | null>(null);
 
   const pdfRef = useRef<ExpoPdfMarkupViewRef>(null);
   const [previousPosition, setPreviousPosition] = useState<ViewPosition | null>(null);
@@ -127,6 +130,7 @@ export default function PdfScreen({
 
   const changeDocument = (id: string) => {
     setPageReadout(null);
+    setPagePress(null);
     setPreviousPosition(null);
     onDocumentChange(id);
   };
@@ -163,6 +167,8 @@ export default function PdfScreen({
           ref={pdfRef}
           source={pdfPath}
           displayMode={displayMode}
+          edgeTapsTurnPages={edgeTapsTurnPages}
+          onPagePress={({ nativeEvent }) => setPagePress(nativeEvent)}
           style={styles.pdf}
           annotations={annotations}
           readOnlyAnnotations={readOnlyAnnotations}
@@ -214,6 +220,15 @@ export default function PdfScreen({
           </Text>
         </View>
 
+        <View style={[styles.toolbarRow, styles.displayRow]}>
+          <Text style={styles.buttonText}>Edge taps turn pages</Text>
+          <Switch value={edgeTapsTurnPages} onValueChange={setEdgeTapsTurnPages} />
+        </View>
+        <Text style={styles.readout} testID="page-press-readout">
+          {pagePress
+            ? `Tapped page ${pagePress.page + 1} at (${pagePress.point.x.toFixed(1)}, ${pagePress.point.y.toFixed(1)})`
+            : 'Tap a page in View mode'}
+        </Text>
         <View style={styles.toolbarRow}>
           <Pressable style={styles.button} disabled={!pageReadout} onPress={jumpToPoint}>
             <Text style={styles.buttonText}>Jump to point</Text>

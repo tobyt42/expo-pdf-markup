@@ -174,6 +174,13 @@ final class BookModeTests: XCTestCase {
       "single edge taps still turn straight away"
     )
 
+    view.edgeTapsTurnPages = false
+    XCTAssertFalse(edgeDoubleTap.isEnabled)
+    XCTAssertEqual(delegate.gestureRecognizer?(edgeDoubleTap, shouldBeRequiredToFailBy: pdfKitDoubleTap), false)
+    view.edgeTapsTurnPages = true
+    XCTAssertTrue(edgeDoubleTap.isEnabled)
+    XCTAssertEqual(delegate.gestureRecognizer?(edgeDoubleTap, shouldBeRequiredToFailBy: pdfKitDoubleTap), true)
+
     view.setDisplayMode("continuous")
     XCTAssertNil(view.bookEdgeDoubleTapGesture)
     window.isHidden = true
