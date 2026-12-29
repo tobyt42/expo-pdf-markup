@@ -71,3 +71,22 @@ test('the same rendering verdict rejects a broken PDF.js worker', async ({ page 
   await expect(requirePdfRendering(page, 5000)).rejects.toThrow();
   expect(intercepted, 'probe must break the actual worker request').toBeGreaterThan(0);
 });
+
+test('exported example follows marker links and restores the previous position', async ({ page }) => {
+  const { failures } = observeFailures(page);
+  await page.goto('./');
+  await requirePdfRendering(page);
+
+  const forward = page.getByRole('button', { name: 'Go to target marker' });
+  const back = page.getByRole('button', { name: 'Go to start marker' });
+  const readout = page.getByTestId('page-readout');
+  await expect(forward).toBeVisible();
+  await forward.focus();
+  await forward.press('Enter');
+  await expect(readout).toContainText('Page 2 of 2');
+  await expect(back).toBeInViewport();
+  await page.getByText('Back to position', { exact: true }).click();
+  await expect(readout).toContainText('Page 1 of 2');
+  await expect(forward).toBeInViewport();
+  expect(failures).toEqual([]);
+});
