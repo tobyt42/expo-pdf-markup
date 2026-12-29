@@ -11,6 +11,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.pdf.PdfRenderer
+import android.os.Build
+import android.provider.Settings
 import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -52,6 +54,10 @@ class ContinuousPdfView(context: Context) : View(context) {
     /** The page drawn beside the shown page while dragging or sliding, or -1. */
     private var slideNeighbour = -1
     private var slideAnimator: ValueAnimator? = null
+
+    /** Exact-position animations use the same rendered pages and pan/zoom as gestures. */
+    private var positionAnimator: ValueAnimator? = null
+    private var positionSlideTarget: ViewportTransform? = null
     private var bookSwipeAction = BookTurnPolicy.SwipeAction.PAN
     private var bookSwipeDownX = 0f
     private var isBookSwiping = false
@@ -337,6 +343,10 @@ class ContinuousPdfView(context: Context) : View(context) {
             val side = if (slideNeighbour > shown) 1f else -1f
             canvas.save()
             canvas.translate(slideOffset + side * width, 0f)
+            positionSlideTarget?.let { target ->
+                canvas.translate(-target.panX, -target.panY)
+                canvas.scale(target.zoom, target.zoom)
+            }
             drawPage(canvas, slideNeighbour, renderedAnnotations)
             canvas.restore()
         }
@@ -349,6 +359,8 @@ class ContinuousPdfView(context: Context) : View(context) {
         TouchInterceptPolicy.disallowInterceptFor(event.actionMasked)?.let {
             parent?.requestDisallowInterceptTouchEvent(it)
         }
+
+        if (event.actionMasked == MotionEvent.ACTION_DOWN) cancelPositionMove()
 
         // A new touch in book mode lands any slide still running, so markup
         // and taps always act on the page that is fully in view.
@@ -434,6 +446,7 @@ class ContinuousPdfView(context: Context) : View(context) {
      * discarded rather than committed.
      */
     fun cancelActiveGestures() {
+        cancelPositionMove()
         isDrawingInk = false
         currentInkPoints.clear()
         inkScreenPath.reset()
@@ -470,6 +483,7 @@ class ContinuousPdfView(context: Context) : View(context) {
      * Returns false when nothing could turn (not book mode, nothing loaded).
      */
     fun turnPage(direction: BookTurnPolicy.Direction): Boolean {
+        cancelPositionMove()
         if (!isBookMode || pageBitmaps.isEmpty()) return false
         // Land a slide still running first, so rapid turns each count.
         val wasSliding = slideAnimator != null
@@ -628,10 +642,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             if (pageIndex == -1) pageIndex = pi
             if (pi != pageIndex || pi < 0) continue
 
-            val localY = contentY - pageYOffsets[pi]
-            val pdfX = (contentX - pageXOffsets[pi]) / renderScales[pi]
-            val pdfY = pageHeights[pi] - (localY / renderScales[pi])
-            pdfPoints.add(AnnotationPoint(pdfX, pdfY))
+            pdfPoints.add(pagePositionLayout(pi).pdfPoint(contentX, contentY))
         }
 
         if (pdfPoints.isEmpty() || pageIndex < 0) return
@@ -691,22 +702,14 @@ class ContinuousPdfView(context: Context) : View(context) {
         val pageIndex = pageIndexAtContentY(startCY)
         if (pageIndex < 0) return
 
-        val rs = renderScales[pageIndex]
-        val ph = pageHeights[pageIndex]
-        val localStartY = startCY - pageYOffsets[pageIndex]
-        val localEndY = endCY - pageYOffsets[pageIndex]
+        val layout = pagePositionLayout(pageIndex)
+        val pdfStart = layout.pdfPoint(startCX, startCY)
+        val pdfEnd = layout.pdfPoint(endCX, endCY)
 
-        // Convert to PDF coordinates
-        val pageX = pageXOffsets[pageIndex]
-        val pdfX1 = (startCX - pageX) / rs
-        val pdfY1 = ph - (localStartY / rs)
-        val pdfX2 = (endCX - pageX) / rs
-        val pdfY2 = ph - (localEndY / rs)
-
-        val left = minOf(pdfX1, pdfX2)
-        val right = maxOf(pdfX1, pdfX2)
-        val bottom = minOf(pdfY1, pdfY2)
-        val top = maxOf(pdfY1, pdfY2)
+        val left = minOf(pdfStart.x, pdfEnd.x)
+        val right = maxOf(pdfStart.x, pdfEnd.x)
+        val bottom = minOf(pdfStart.y, pdfEnd.y)
+        val top = maxOf(pdfStart.y, pdfEnd.y)
         val w = right - left
         val h = top - bottom
 
@@ -908,10 +911,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         val pageIndex = forcedPageIndex ?: pageIndexAtContentY(contentY)
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return null
 
-        val localY = contentY - pageYOffsets[pageIndex]
-        val pdfX = (contentX - pageXOffsets[pageIndex]) / renderScales[pageIndex]
-        val pdfY = pageHeights[pageIndex] - (localY / renderScales[pageIndex])
-        return PdfTouchPoint(pageIndex, AnnotationPoint(pdfX, pdfY))
+        return PdfTouchPoint(pageIndex, pagePositionLayout(pageIndex).pdfPoint(contentX, contentY))
     }
 
     override fun computeScroll() {
@@ -925,10 +925,181 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     private fun constrainPan() {
-        val maxX = maxOf(0f, contentWidth * currentScale - width)
-        val maxY = maxOf(0f, totalHeight * currentScale - height)
-        panX = panX.coerceIn(0f, maxX)
-        panY = panY.coerceIn(0f, maxY)
+        panX = clampPan(panX, contentWidth, currentScale, width.toFloat())
+        panY = clampPan(panY, totalHeight, currentScale, height.toFloat())
+    }
+
+    private fun pagePositionLayout(page: Int) = PagePositionLayout(
+        pageXOffsets[page],
+        pageYOffsets[page],
+        pageHeights[page].toFloat(),
+        renderScales[page]
+    )
+
+    private fun positionLayout() = ViewPositionLayout(
+        width.toFloat(),
+        height.toFloat(),
+        contentWidth,
+        totalHeight,
+        pageYOffsets.indices.map(::pagePositionLayout)
+    )
+
+    private fun currentTransform() = ViewportTransform(panX, panY, currentScale)
+
+    private fun applyTransform(transform: ViewportTransform) {
+        currentScale = transform.zoom
+        panX = transform.panX
+        panY = transform.panY
+    }
+
+    /** The top-left of the viewport, including the margin or gap if applicable. */
+    internal fun getPosition(): ViewPosition? {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0) return null
+        return positionLayout().getPosition(
+            currentTransform().copy(panX = panX - slideOffset),
+            bookPage = if (isBookMode) bookPager.currentPage else null
+        )
+    }
+
+    internal fun showPoint(
+        page: Int,
+        point: AnnotationPoint,
+        topInset: Float,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0 || !point.x.isFinite() || !point.y.isFinite() ||
+            !topInset.isFinite()
+        ) {
+            onComplete(false)
+            return
+        }
+        // View coordinates from JavaScript are density-independent points.
+        val target = positionLayout().showPoint(page, point, topInset * density, currentTransform())
+        moveToPosition(page, target, animated, onComplete)
+    }
+
+    internal fun restorePosition(
+        position: ViewPosition,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        cancelPositionMove()
+        if (width <= 0 || height <= 0 || !position.zoom.isFinite() || position.zoom <= 0f ||
+            !position.point.x.isFinite() || !position.point.y.isFinite()
+        ) {
+            onComplete(false)
+            return
+        }
+        val target = positionLayout().restorePosition(position, minScale..maxScale)
+        moveToPosition(position.page, target, animated, onComplete)
+    }
+
+    private fun cancelPositionMove() {
+        positionAnimator?.cancel()
+    }
+
+    private fun clearBookSlide() {
+        slideAnimator?.removeAllListeners()
+        slideAnimator?.cancel()
+        slideAnimator = null
+        isBookSwiping = false
+        slideOffset = 0f
+        slideNeighbour = -1
+    }
+
+    private fun animationsEnabled(): Boolean = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        ValueAnimator.areAnimatorsEnabled()
+    } else {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) !=
+            0f
+    }
+
+    private fun moveToPosition(
+        page: Int,
+        target: ViewportTransform?,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) {
+        if (target == null || !target.panX.isFinite() || !target.panY.isFinite()) {
+            onComplete(false)
+            return
+        }
+        scroller.forceFinished(true)
+        if (isBookMode) {
+            clearBookSlide()
+            bookPager.jumpTo(bookPager.currentPage)
+        }
+
+        val start = currentTransform()
+        val changingBookPage = isBookMode && page != bookPager.currentPage
+        fun land() {
+            applyTransform(target)
+            constrainPan()
+            if (isBookMode) bookPager.jumpTo(page)
+            invalidate()
+            notifyPageChange()
+        }
+        if (!animated || !animationsEnabled() || (!changingBookPage && start == target)) {
+            land()
+            onComplete(true)
+            return
+        }
+
+        val slideDistance = if (changingBookPage) {
+            slideNeighbour = page
+            positionSlideTarget = target
+            if (page > bookPager.currentPage) -width.toFloat() else width.toFloat()
+        } else {
+            0f
+        }
+        val animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = SLIDE_DURATION_MS
+            interpolator = DecelerateInterpolator()
+            addUpdateListener {
+                val fraction = it.animatedValue as Float
+                if (changingBookPage) {
+                    slideOffset = fraction * slideDistance
+                } else {
+                    applyTransform(
+                        ViewportTransform(
+                            start.panX + (target.panX - start.panX) * fraction,
+                            start.panY + (target.panY - start.panY) * fraction,
+                            start.zoom + (target.zoom - start.zoom) * fraction
+                        )
+                    )
+                    constrainPan()
+                    notifyPageChange()
+                }
+                invalidate()
+            }
+        }
+        animator.addListener(object : AnimatorListenerAdapter() {
+            private var cancelled = false
+
+            override fun onAnimationCancel(animation: Animator) {
+                cancelled = true
+            }
+
+            override fun onAnimationEnd(animation: Animator) {
+                positionAnimator = null
+                if (changingBookPage) {
+                    positionSlideTarget = null
+                    slideNeighbour = -1
+                    slideOffset = 0f
+                }
+                if (!cancelled) land() else invalidate()
+                onComplete(!cancelled)
+            }
+        })
+        positionAnimator = animator
+        animator.start()
     }
 
     private fun getVisiblePage(): Int {
@@ -941,15 +1112,11 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     fun scrollToPage(pageIndex: Int) {
+        cancelPositionMove()
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return
         if (isBookMode) {
             // The page prop jumps straight there, at fit, with no slide.
-            slideAnimator?.removeAllListeners()
-            slideAnimator?.cancel()
-            slideAnimator = null
-            isBookSwiping = false
-            slideOffset = 0f
-            slideNeighbour = -1
+            clearBookSlide()
             resetToFit()
             bookPager.jumpTo(pageIndex) // reports through notifyPageChange
             invalidate()
@@ -972,16 +1139,13 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     fun recycle() {
+        cancelPositionMove()
+        scroller.forceFinished(true)
         pageBitmaps.forEach { it.recycle() }
         pageBitmaps.clear()
         pageXOffsets.clear()
         pageYOffsets.clear()
-        slideAnimator?.removeAllListeners()
-        slideAnimator?.cancel()
-        slideAnimator = null
-        isBookSwiping = false
-        slideOffset = 0f
-        slideNeighbour = -1
+        clearBookSlide()
         pageWidths.clear()
         pageHeights.clear()
         renderScales.clear()
