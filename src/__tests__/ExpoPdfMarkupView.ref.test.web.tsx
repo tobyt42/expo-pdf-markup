@@ -17,6 +17,7 @@ jest.mock('expo', () => {
     getPosition: jest.fn(),
     restorePosition: jest.fn(),
     provideTextInput: jest.fn(),
+    pulseMarker: jest.fn(),
   };
   return { requireNativeView: () => view, requireNativeModule: () => module };
 });
@@ -75,6 +76,34 @@ describeDom('native view ref bridge', () => {
     expect(nativeModule.provideTextInput).toHaveBeenCalledWith(42, 'Note');
   });
 
+  it('sends marker props, events and pulse requests through the native bridge', async () => {
+    const ref = createRef<ExpoPdfMarkupViewRef>();
+    const markers = JSON.stringify({ version: 1, markers: [] });
+    const onMarkerPress = jest.fn();
+    const onMarkerMoved = jest.fn();
+    act(() =>
+      root.render(
+        <ExpoPdfMarkupView
+          source="file.pdf"
+          ref={ref}
+          markers={markers}
+          onMarkerPress={onMarkerPress}
+          onMarkerMoved={onMarkerMoved}
+        />
+      )
+    );
+    const props = nativeView.mock.calls.at(-1)?.[0];
+    expect(props.markers).toBe(markers);
+    const press = { nativeEvent: { id: 'target' } };
+    const moved = { nativeEvent: { id: 'target', page: 1, point: { x: 42, y: 30 } } };
+    props.onMarkerPress(press);
+    props.onMarkerMoved(moved);
+    expect(onMarkerPress).toHaveBeenCalledWith(press);
+    expect(onMarkerMoved).toHaveBeenCalledWith(moved);
+    await expect(ref.current?.pulseMarker('target')).resolves.toBeUndefined();
+    expect(nativeModule.pulseMarker).toHaveBeenCalledWith(42, 'target');
+  });
+
   it('returns unsuccessful results when the native view has no tag', async () => {
     const ref = createRef<ExpoPdfMarkupViewRef>();
     (findNodeHandle as jest.Mock).mockReturnValue(null);
@@ -86,5 +115,7 @@ describeDom('native view ref bridge', () => {
     expect(nativeModule.showPoint).not.toHaveBeenCalled();
     expect(nativeModule.getPosition).not.toHaveBeenCalled();
     expect(nativeModule.restorePosition).not.toHaveBeenCalled();
+    await expect(ref.current?.pulseMarker('target')).resolves.toBeUndefined();
+    expect(nativeModule.pulseMarker).not.toHaveBeenCalled();
   });
 });

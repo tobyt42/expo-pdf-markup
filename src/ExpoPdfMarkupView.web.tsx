@@ -7,6 +7,7 @@ import type {
   AnnotationMode,
   AnnotationPoint,
   ExpoPdfMarkupViewProps,
+  Marker,
   ShowPointOptions,
   ViewPosition,
   TextAnnotation,
@@ -41,6 +42,8 @@ import {
   type TurnDirection,
 } from './web/bookMode';
 import { computePageMetas } from './web/layout';
+import { clampMarkerPoint, markerHitDistance, parseMarkers } from './web/markers';
+import { MarkerLayer, markerPulseStyles } from './web/MarkerLayer';
 import type { PageSize, PdfPageMeta } from './web/types';
 
 // Configure pdfjs worker once at module level (consumers can override before mounting)
@@ -87,6 +90,11 @@ type PageViewProps = {
   annotations: Annotation[];
   readOnlyAnnotations: Annotation[];
   readOnlyAnnotationsOpacity: number;
+  markers: Marker[];
+  markerKeyboardEnabled: boolean;
+  pulsingMarkers: ReadonlySet<string>;
+  onMarkerPress: (id: string) => void;
+  markerGesture: (pointerId: number) => MarkerGesture | null;
   annotationMode: AnnotationMode;
   annotationColor: string;
   annotationLineWidth: number;
@@ -125,6 +133,11 @@ function PageView({
   annotations,
   readOnlyAnnotations,
   readOnlyAnnotationsOpacity,
+  markers,
+  markerKeyboardEnabled,
+  pulsingMarkers,
+  onMarkerPress,
+  markerGesture,
   annotationMode,
   annotationColor,
   annotationLineWidth,
@@ -143,6 +156,9 @@ function PageView({
   const pageRef = React.useRef<PDFPageProxy | null>(null);
   const renderTaskRef = React.useRef<ReturnType<PDFPageProxy['render']> | null>(null);
   const pointerDownRef = React.useRef(false);
+  const deferredAnnotationRef = React.useRef<{ point: AnnotationPoint; pointerId: number } | null>(
+    null
+  );
   const inkPointsRef = React.useRef<{ x: number; y: number }[]>([]);
   const dragStartRef = React.useRef<{ x: number; y: number } | null>(null);
   const dragCurrentRef = React.useRef<{ x: number; y: number } | null>(null);
@@ -288,20 +304,16 @@ function PageView({
     }
   }, [redrawAnnotations, annotations, pageIndex]);
 
-  function getCanvasPoint(e: React.PointerEvent<HTMLCanvasElement>): { x: number; y: number } {
-    const rect = (e.currentTarget as HTMLCanvasElement).getBoundingClientRect();
+  function getCanvasPoint(e: React.PointerEvent<HTMLDivElement>): AnnotationPoint {
+    const rect = annotCanvasRef.current!.getBoundingClientRect();
     return { x: (e.clientX - rect.left) / zoomLevel, y: (e.clientY - rect.top) / zoomLevel };
   }
 
-  function handlePointerDown(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (annotationMode === 'none') return;
-    const pt = getCanvasPoint(e);
+  function startAnnotation(pt: AnnotationPoint, pointerId?: number) {
     if (annotationMode === 'ink') {
-      e.currentTarget.setPointerCapture(e.pointerId);
       pointerDownRef.current = true;
       inkPointsRef.current = [pt];
     } else if (annotationMode === 'highlight' || annotationMode === 'underline') {
-      e.currentTarget.setPointerCapture(e.pointerId);
       pointerDownRef.current = true;
       dragStartRef.current = pt;
       dragCurrentRef.current = pt;
@@ -309,17 +321,57 @@ function PageView({
       const pdfPoint = canvasToPdf(pt.x, pt.y, meta.scale, meta.pdfHeight);
       const hit = hitTestAnnotation(pdfPoint, annotations, pageIndex);
       if (!hit) return;
-      e.currentTarget.setPointerCapture(e.pointerId);
       pointerDownRef.current = true;
       moveTargetRef.current = hit;
       moveStartPdfRef.current = pdfPoint;
       movePreviewRef.current = hit;
       redrawAnnotations();
+    } else {
+      return;
     }
+    if (pointerId !== undefined) annotCanvasRef.current?.setPointerCapture(pointerId);
   }
 
-  function handlePointerMove(e: React.PointerEvent<HTMLCanvasElement>) {
-    if (!pointerDownRef.current) return;
+  function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    deferredAnnotationRef.current = null;
+    if (annotationMode === 'none') return;
+    const point = getCanvasPoint(e);
+    if (markerGesture(e.pointerId)) {
+      // A marker press wins over the tool. A later drag starts the tool at the original point.
+      deferredAnnotationRef.current = { point, pointerId: e.pointerId };
+      try {
+        annotCanvasRef.current?.setPointerCapture(e.pointerId);
+      } catch {
+        // The pointer may already be gone in a synthetic event.
+      }
+      return;
+    }
+    startAnnotation(point, e.pointerId);
+  }
+
+  function resumeDeferredAnnotation(e: React.PointerEvent<HTMLDivElement>): boolean {
+    const deferred = deferredAnnotationRef.current;
+    if (!deferred || deferred.pointerId !== e.pointerId) return true;
+    const gesture = markerGesture(e.pointerId);
+    if (!gesture) {
+      deferredAnnotationRef.current = null;
+      return false;
+    }
+    if (!gesture.moved) return false;
+    deferredAnnotationRef.current = null;
+    if (
+      deferred.point.x < 0 ||
+      deferred.point.x > cssWidth ||
+      deferred.point.y < 0 ||
+      deferred.point.y > cssHeight
+    )
+      return false;
+    startAnnotation(deferred.point, e.type === 'pointerup' ? undefined : deferred.pointerId);
+    return true;
+  }
+
+  function handlePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    if (!resumeDeferredAnnotation(e) || !pointerDownRef.current) return;
     const pt = getCanvasPoint(e);
     if (annotationMode === 'ink') {
       inkPointsRef.current.push(pt);
@@ -349,7 +401,8 @@ function PageView({
     }
   }
 
-  function handlePointerUp(e: React.PointerEvent<HTMLCanvasElement>) {
+  function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (!resumeDeferredAnnotation(e)) return;
     if (
       !pointerDownRef.current &&
       annotationMode !== 'text' &&
@@ -470,6 +523,12 @@ function PageView({
     <div
       ref={containerRef}
       data-pdf-page={pageIndex}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={() => {
+        deferredAnnotationRef.current = null;
+      }}
       style={{ position: 'relative', width: cssWidth, height: cssHeight, margin: '0 auto' }}
     >
       <canvas
@@ -511,9 +570,14 @@ function PageView({
           cursor,
           pointerEvents,
         }}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
+      />
+      <MarkerLayer
+        markers={markers.filter((marker) => marker.page === pageIndex)}
+        meta={meta}
+        zoomLevel={zoomLevel}
+        keyboardEnabled={markerKeyboardEnabled}
+        pulsing={pulsingMarkers}
+        onPress={onMarkerPress}
       />
     </div>
   );
@@ -606,6 +670,15 @@ type PageGesture = {
   samples: PointerSample[];
 };
 
+type MarkerGesture = {
+  marker: Marker;
+  pointerId: number;
+  startX: number;
+  startY: number;
+  startedAt: number;
+  moved: boolean;
+};
+
 type PendingPagePress = {
   page: number;
   point: AnnotationPoint;
@@ -628,6 +701,9 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     page: propPage,
     backgroundColor = '#f0f0f0',
     annotations: annotationsProp,
+    markers: markersProp,
+    onMarkerPress,
+    onMarkerMoved,
     readOnlyAnnotations: readOnlyAnnotationsProp,
     readOnlyAnnotationsOpacity = 1,
     inkPointFormat = 'object',
@@ -654,6 +730,31 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const [doc, setDoc] = React.useState<PDFDocumentProxy | null>(null);
   const [pageSizes, setPageSizes] = React.useState<PageSize[]>([]);
   const [annotations, setAnnotations] = React.useState<Annotation[]>([]);
+  const [markers, setMarkers] = React.useState(() => parseMarkers(markersProp));
+  const markerGestureRef = React.useRef<MarkerGesture | null>(null);
+  const [pulsingMarkers, setPulsingMarkers] = React.useState<ReadonlySet<string>>(new Set());
+  const pulseTimers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  React.useEffect(() => {
+    const timers = pulseTimers.current;
+    return () => {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+    };
+  }, [source, markersProp]);
+  const [markerPreview, setMarkerPreview] = React.useState<{
+    id: string;
+    point: AnnotationPoint;
+  } | null>(null);
+  const [markerInput, setMarkerInput] = React.useState({ source, json: markersProp });
+  if (markerInput.source !== source || markerInput.json !== markersProp) {
+    setMarkerInput({ source, json: markersProp });
+    setMarkerPreview(null);
+    setPulsingMarkers(new Set());
+    setMarkers(parseMarkers(markersProp));
+  }
+  React.useLayoutEffect(() => {
+    markerGestureRef.current = null;
+  }, [markersProp, source]);
   const readOnlyAnnotations = React.useMemo(
     () =>
       parseAnnotationsOrEmpty(readOnlyAnnotationsProp, { preserveDuplicateIds: true }).annotations,
@@ -1121,6 +1222,22 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }
 
   React.useImperativeHandle(ref, () => ({
+    pulseMarker: async (id) => {
+      if (!markers.some((marker) => marker.id === id && !!pageMetas[marker.page])) return;
+      clearTimeout(pulseTimers.current.get(id));
+      setPulsingMarkers((previous) => new Set(previous).add(id));
+      pulseTimers.current.set(
+        id,
+        setTimeout(() => {
+          pulseTimers.current.delete(id);
+          setPulsingMarkers((previous) => {
+            const next = new Set(previous);
+            next.delete(id);
+            return next;
+          });
+        }, 1000)
+      );
+    },
     showPoint: (options) => moveToPoint(options),
     getPosition: async () => {
       cancelPositionMove();
@@ -1246,7 +1363,12 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       const direction = keyTurnFor(e.key);
       if (!direction) return;
       // Keys pressed in a text field or an arrow-key control anywhere on the page are its own.
-      if (ownsArrowKeys(e.target as Element | null) || ownsArrowKeys(document.activeElement)) {
+      if (
+        ownsArrowKeys(e.target as Element | null) ||
+        ownsArrowKeys(document.activeElement) ||
+        (e.target as Element | null)?.closest?.('[data-pdf-marker]') ||
+        document.activeElement?.closest('[data-pdf-marker]')
+      ) {
         return;
       }
       // A view that isn't on screen (hidden, or a screen left mounted in a back stack) keeps out.
@@ -1332,6 +1454,106 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     if (gesture?.kind === 'turn' && slideOffsetRef.current !== 0 && turnTimerRef.current == null) {
       setSlideOffset(0, true);
     }
+  }
+
+  function handleMarkerPointerDown(e: React.PointerEvent<HTMLDivElement>) {
+    cancelPositionMove();
+    if (!e.isPrimary) {
+      const markerGesture = markerGestureRef.current;
+      if (markerGesture && markerGesture.pointerId !== e.pointerId) {
+        markerGestureRef.current = null;
+        setMarkerPreview(null);
+      }
+      return;
+    }
+    if (e.button !== 0) return;
+    let nearest: Marker | null = null;
+    let distance = Infinity;
+    for (const marker of markers) {
+      if (
+        (!marker.pressable && !marker.movable) ||
+        (isBook && marker.page !== currentPageRef.current)
+      )
+        continue;
+      const page = pageMetas[marker.page];
+      const rect = pageContainerRefs.current[marker.page]?.getBoundingClientRect();
+      if (!page || !rect) continue;
+      const hit = markerHitDistance(marker, page, rect, e.clientX, e.clientY);
+      if (hit < distance) {
+        distance = hit;
+        nearest = marker;
+      }
+    }
+    if (!nearest) return;
+    markerGestureRef.current = {
+      marker: nearest,
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startedAt: e.timeStamp,
+      moved: false,
+    };
+    if (!nearest.movable) return;
+    e.stopPropagation();
+    cancelPointerGesture();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Synthetic pointer events may not have a captured pointer.
+    }
+  }
+
+  function markerDragPoint(gesture: MarkerGesture, e: React.PointerEvent<HTMLDivElement>) {
+    const page = pageMetas[gesture.marker.page];
+    const rect = pageContainerRefs.current[gesture.marker.page]?.getBoundingClientRect();
+    if (!page || !rect || rect.width <= 0 || rect.height <= 0) return gesture.marker.point;
+    return clampMarkerPoint(
+      {
+        x: gesture.marker.point.x + ((e.clientX - gesture.startX) * page.pdfWidth) / rect.width,
+        y: gesture.marker.point.y - ((e.clientY - gesture.startY) * page.pdfHeight) / rect.height,
+      },
+      page
+    );
+  }
+
+  function handleMarkerPointerMove(e: React.PointerEvent<HTMLDivElement>) {
+    const gesture = markerGestureRef.current;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
+    if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX)
+      gesture.moved = true;
+    if (!gesture.marker.movable) return;
+    e.stopPropagation();
+    if (gesture.moved)
+      setMarkerPreview({ id: gesture.marker.id, point: markerDragPoint(gesture, e) });
+  }
+
+  function handleMarkerPointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    const gesture = markerGestureRef.current;
+    if (!gesture || gesture.pointerId !== e.pointerId) return;
+    const { marker } = gesture;
+    gesture.moved ||=
+      Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX;
+    if (gesture.moved && !marker.movable) return;
+    markerGestureRef.current = null;
+    setMarkerPreview(null);
+    e.stopPropagation();
+    activePointersRef.current.delete(e.pointerId);
+    cancelPointerGesture();
+    if (gesture.moved) {
+      const point = markerDragPoint(gesture, e);
+      setMarkers((previous) =>
+        previous.map((entry) => (entry.id === marker.id ? { ...entry, point } : entry))
+      );
+      onMarkerMoved?.({ nativeEvent: { id: marker.id, page: marker.page, point } });
+    } else if (marker.pressable && e.timeStamp - gesture.startedAt < MAX_PRESS_DURATION_MS) {
+      onMarkerPress?.({ nativeEvent: { id: marker.id } });
+    }
+  }
+
+  function handleMarkerPointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+    if (markerGestureRef.current?.pointerId !== e.pointerId) return;
+    markerGestureRef.current = null;
+    setMarkerPreview(null);
   }
 
   function handlePointerDown(e: React.PointerEvent<HTMLDivElement>) {
@@ -1477,6 +1699,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }
 
   function handlePointerUp(e: React.PointerEvent<HTMLDivElement>) {
+    if (markerGestureRef.current?.pointerId === e.pointerId) markerGestureRef.current = null;
     activePointersRef.current.delete(e.pointerId);
     const gesture = gestureRef.current;
     gestureRef.current = null;
@@ -1506,6 +1729,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }
 
   function handlePointerCancel(e: React.PointerEvent<HTMLDivElement>) {
+    handleMarkerPointerCancel(e);
     activePointersRef.current.delete(e.pointerId);
     cancelPointerGesture();
   }
@@ -1590,6 +1814,15 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const styleObj = style as React.CSSProperties | undefined;
 
   const pageViewProps = {
+    markers: markerPreview
+      ? markers.map((marker) =>
+          marker.id === markerPreview.id ? { ...marker, point: markerPreview.point } : marker
+        )
+      : markers,
+    pulsingMarkers,
+    onMarkerPress: (id: string) => onMarkerPress?.({ nativeEvent: { id } }),
+    markerGesture: (pointerId: number) =>
+      markerGestureRef.current?.pointerId === pointerId ? markerGestureRef.current : null,
     annotations,
     readOnlyAnnotations,
     readOnlyAnnotationsOpacity: Number.isNaN(readOnlyAnnotationsOpacity)
@@ -1642,7 +1875,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
           : { overflowY: 'scroll', overflowX: 'auto' }),
         ...styleObj,
       }}
-      onPointerDownCapture={cancelPositionMove}
+      onPointerDownCapture={handleMarkerPointerDown}
+      onPointerMoveCapture={handleMarkerPointerMove}
+      onPointerUpCapture={handleMarkerPointerUp}
+      onPointerCancelCapture={handleMarkerPointerCancel}
+      onLostPointerCapture={handleMarkerPointerCancel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -1671,6 +1908,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
                     {...pageViewProps}
                     doc={doc}
                     pageIndex={i}
+                    markerKeyboardEnabled={i === currentPage}
                     meta={pageMetas[i]}
                     containerRef={(el) => {
                       pageContainerRefs.current[i] = el;
@@ -1688,6 +1926,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
                 {...pageViewProps}
                 doc={doc}
                 pageIndex={i}
+                markerKeyboardEnabled
                 meta={meta}
                 containerRef={(el) => {
                   pageContainerRefs.current[i] = el;
@@ -1698,6 +1937,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
           ))
         )}
       </div>
+      {markers.length > 0 && <style>{markerPulseStyles}</style>}
     </div>
   );
 }

@@ -28,6 +28,7 @@ const NativeModule = requireNativeModule<{
     position: ViewPosition,
     options: RestorePositionOptions
   ): Promise<boolean>;
+  pulseMarker(tag: number, id: string): Promise<void>;
   provideTextInput(tag: number, text: string | null): Promise<void>;
 }>('ExpoPdfMarkup');
 
@@ -49,6 +50,10 @@ export default function ExpoPdfMarkupView({
       async showPoint(options) {
         const tag = getViewTag();
         return tag == null ? false : NativeModule.showPoint(tag, options);
+      },
+      async pulseMarker(id) {
+        const tag = getViewTag();
+        if (tag != null) await NativeModule.pulseMarker(tag, id);
       },
       async getPosition() {
         const tag = getViewTag();
