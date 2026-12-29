@@ -9,7 +9,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let onAnnotationsChanged = EventDispatcher()
   let onTextInputRequested = EventDispatcher()
   var positionMove: PositionMove?
-  var positionFit: PositionFit?
+  var positionFits: [PositionFitLayout: CGFloat] = [:]
   private let positionTouchObserver = UITapGestureRecognizer(target: nil, action: nil)
 
   /// Draws ink in tiles above each page (see `InkPDFAnnotation`). Held here because
@@ -104,6 +104,12 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
       name: .PDFViewPageChanged,
       object: pdfView
     )
+    NotificationCenter.default.addObserver(
+      self,
+      selector: #selector(handlePositionScaleChanged),
+      name: .PDFViewScaleChanged,
+      object: pdfView
+    )
     // When a text input anywhere lets go of the keyboard, book mode takes the keys back.
     for name in [UITextField.textDidEndEditingNotification, UITextView.textDidEndEditingNotification] {
       NotificationCenter.default.addObserver(self, selector: #selector(handleTextEditingEnded), name: name, object: nil)
@@ -117,10 +123,14 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   override func layoutSubviews() {
     super.layoutSubviews()
-    if pdfView.bounds.size != bounds.size { cancelPositionMove() }
+    if pdfView.bounds.size != bounds.size {
+      cancelPositionMove()
+      positionFits.removeAll()
+    }
     // Bounds and centre rather than frame: book mode slides pdfView with a transform.
     pdfView.bounds = CGRect(origin: .zero, size: bounds.size)
     pdfView.center = CGPoint(x: bounds.midX, y: bounds.midY)
+    rememberPositionFit()
     inkShapeLayer?.frame = bounds
     editingOverlayLayer?.frame = pdfView.documentView?.bounds ?? .zero
     updateEditingOverlay()
@@ -151,7 +161,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   func loadPdf(from source: String) {
     guard source != currentSource else { return }
     cancelPositionMove()
-    positionFit = nil
+    positionFits.removeAll()
     cancelAreaMarkup()
     currentSource = source
 
@@ -162,6 +172,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     }
 
     pdfView.document = document
+    rememberPositionFit()
     let pageCount = document.pageCount
     onLoadComplete(["pageCount": pageCount])
 
@@ -287,6 +298,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
     let normalised = mode == "book" ? "book" : "continuous"
     guard normalised != displayMode else { return }
     cancelPositionMove()
+    positionFits.removeAll()
     cancelAreaMarkup()
     displayMode = normalised
     applyDisplayMode()
@@ -408,7 +420,12 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   // MARK: - Page change notification
 
+  @objc private func handlePositionScaleChanged() {
+    rememberPositionFit()
+  }
+
   @objc private func handlePageChanged() {
+    rememberPositionFit()
     cancelAreaMarkup()
     guard let document = pdfView.document,
           let currentPage = pdfView.currentPage else { return }
