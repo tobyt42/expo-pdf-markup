@@ -10,8 +10,8 @@ Use the **Scan regression** document to exercise rotated pages and nonzero crop 
 
 - Android: `:tobyt-expo-pdf-markup:testDebugUnitTest :app:assembleDebug` succeeded with 123 passing JVM tests, including seven position-layout tests. Kotlin formatting and lint passed.
 - Android emulator: a temporary React Native host using the actual public ref on `emulator-5554` (Android 14, arm64-v8a) passed 57 navigation checks. These exercised both modes, current-page moves, inset, end clamping, zoom preservation, JSON round trips, rotated and cropped pages at 0/90/180/270 degrees, missing page and missing document, and page events. Animated moves completed or returned false on interruption by a new call, `getPosition`, or a changed `page` prop. ADB input confirmed touch and hardware page-turn interruptions and the existing JS text-entry callback successfully created a free-text annotation.
-- TypeScript: typechecks, Prettier, ESLint and workflow lint passed; Jest passed 470 tests in 38 suites (93 platform skips).
-- Web: the Jest DOM suite includes position moves, layout constraints, zoom and JSON round trips, rotation/crop dimensions, cancellation, reduced motion, resize and mode change. The native wrapper bridge test checks ref forwarding and compatibility with `onTextInputRequested`.
+- TypeScript: typechecks, Prettier, ESLint and workflow lint passed; Jest passed 472 tests in 38 suites (95 platform skips).
+- Web: the Jest DOM suite includes position moves, layout constraints, zoom and JSON round trips, rotation/crop dimensions, cancellation, animated non-adjacent fit-book slides, reduced motion, resize and mode change. The native wrapper bridge test checks ref forwarding and compatibility with `onTextInputRequested`.
 
 The local integration worktree retains the Android probe, log, Gradle output and screenshots in `build/test-results/android-position-197/`. These are generated test artifacts.
 

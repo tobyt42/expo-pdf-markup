@@ -474,6 +474,7 @@ type PositionMove = {
   restoreZoom?: number;
   resolve: (arrived: boolean) => void;
   frame: number | null;
+  fitBookSlide: boolean;
 };
 
 /** Read the page closest to the top of the viewport, including points in page margins. */
@@ -482,7 +483,8 @@ function readViewPosition(
   pageContainers: (HTMLDivElement | null)[],
   metas: PdfPageMeta[],
   zoom: number,
-  bookPage?: number
+  bookPage?: number,
+  bookSlideOffset = 0
 ): ViewPosition | null {
   const viewRect = view.getBoundingClientRect();
   const left = viewRect.left + view.clientLeft;
@@ -500,7 +502,12 @@ function readViewPosition(
     nearest = distance;
     position = {
       page,
-      point: canvasToPdf(left - rect.left, top - rect.top, meta.scale * zoom, meta.pdfHeight),
+      point: canvasToPdf(
+        left - rect.left + bookSlideOffset,
+        top - rect.top,
+        meta.scale * zoom,
+        meta.pdfHeight
+      ),
       zoom,
     };
     if (distance === 0) break;
@@ -576,14 +583,32 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const zoomFrameRef = React.useRef<number | null>(null);
   const pendingPositionMoveRef = React.useRef<PositionMove | null>(null);
   const [positionMove, setPositionMove] = React.useState<PositionMove | null>(null);
+  const [fitSlideTarget, setFitSlideTarget] = React.useState<number | null>(null);
 
-  const completePositionMove = React.useCallback((arrived: boolean) => {
-    const move = pendingPositionMoveRef.current;
-    if (!move) return;
-    pendingPositionMoveRef.current = null;
-    if (move.frame != null) cancelAnimationFrame(move.frame);
-    move.resolve(arrived);
+  // Book mode slide: horizontal offset of the page strip, and whether it animates there.
+  const [slide, setSlide] = React.useState({ offset: 0, animated: false });
+  const slideOffsetRef = React.useRef(0);
+  const setSlideOffset = React.useCallback((offset: number, animated: boolean) => {
+    slideOffsetRef.current = offset;
+    setSlide((prev) =>
+      prev.offset === offset && prev.animated === animated ? prev : { offset, animated }
+    );
   }, []);
+
+  const completePositionMove = React.useCallback(
+    (arrived: boolean) => {
+      const move = pendingPositionMoveRef.current;
+      if (!move) return;
+      pendingPositionMoveRef.current = null;
+      if (move.frame != null) cancelAnimationFrame(move.frame);
+      if (move.fitBookSlide) {
+        setSlideOffset(0, false);
+        setFitSlideTarget(null);
+      }
+      move.resolve(arrived);
+    },
+    [setSlideOffset]
+  );
 
   const cancelPositionMove = React.useCallback(
     () => completePositionMove(false),
@@ -600,9 +625,6 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const [currentPage, setCurrentPage] = React.useState(0);
   const currentPageRef = React.useRef(0);
   const lastReportedPageRef = React.useRef(-1);
-  // Book mode slide: horizontal offset of the page strip, and whether it animates there.
-  const [slide, setSlide] = React.useState({ offset: 0, animated: false });
-  const slideOffsetRef = React.useRef(0);
   const turnTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const turnFrameRef = React.useRef<number | null>(null);
   const pendingTurnRef = React.useRef<number | null>(null);
@@ -832,13 +854,6 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   // Book mode turns
   // -------------------------------------------------------------------------
 
-  const setSlideOffset = React.useCallback((offset: number, animated: boolean) => {
-    slideOffsetRef.current = offset;
-    setSlide((prev) =>
-      prev.offset === offset && prev.animated === animated ? prev : { offset, animated }
-    );
-  }, []);
-
   const clearTurnTimer = React.useCallback(() => {
     if (turnTimerRef.current != null) clearTimeout(turnTimerRef.current);
     turnTimerRef.current = null;
@@ -951,7 +966,8 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       pageContainerRefs.current,
       pageMetas,
       zoomLevel,
-      isBook ? currentPage : undefined
+      isBook ? currentPage : undefined,
+      fitSlideTarget !== null ? slide.offset : 0
     );
   };
 
@@ -972,20 +988,35 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     }
     cancelZoomFrame();
     return new Promise<boolean>((resolve) => {
+      const targetZoom =
+        restoreZoom === undefined
+          ? zoomRef.current
+          : Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, restoreZoom));
+      const fitBookSlide =
+        isBook &&
+        targetZoom === 1 &&
+        options.animated === true &&
+        page !== currentPageRef.current &&
+        !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       const move = {
         options: { ...options, point: { ...point } },
         restoreZoom,
         resolve,
         frame: null,
+        fitBookSlide,
       };
       pendingPositionMoveRef.current = move;
       setPositionMove(move);
       if (restoreZoom !== undefined) {
-        const zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, restoreZoom));
-        zoomRef.current = zoom;
-        setZoomLevel(zoom);
+        zoomRef.current = targetZoom;
+        setZoomLevel(targetZoom);
       }
-      if (isBook) showBookPage(page);
+      if (fitBookSlide) {
+        showBookPage(currentPageRef.current);
+        setFitSlideTarget(page);
+      } else if (isBook) {
+        showBookPage(page);
+      }
     });
   }
 
@@ -1024,6 +1055,29 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       return;
     }
     if (!isCurrentLayout(el, containerSize)) return;
+    if (move.fitBookSlide) {
+      el.scrollLeft = 0;
+      el.scrollTop = 0;
+      const direction = page > currentPageRef.current ? 'next' : 'previous';
+      const distance = slideOffsetFor(direction, containerSize.width);
+      const started = performance.now();
+      const animateSlide = (now: number) => {
+        if (pendingPositionMoveRef.current !== move) return;
+        const fraction = Math.max(0, Math.min(1, (now - started) / TURN_DURATION_MS));
+        if (fraction === 1) {
+          // Commit the destination page before resolving, as with a non-animated move.
+          move.fitBookSlide = false;
+          move.frame = null;
+          setFitSlideTarget(null);
+          showBookPage(page);
+          return;
+        }
+        setSlideOffset(distance * (1 - (1 - fraction) ** 3), false);
+        move.frame = requestAnimationFrame(animateSlide);
+      };
+      move.frame = requestAnimationFrame(animateSlide);
+      return;
+    }
     const viewRect = el.getBoundingClientRect();
     const pageRect = target.getBoundingClientRect();
     const offset = pdfToCanvas(point.x, point.y, meta.scale * zoomLevel, meta.pdfHeight);
@@ -1070,7 +1124,18 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       move.frame = requestAnimationFrame(animate);
     };
     move.frame = requestAnimationFrame(animate);
-  }, [positionMove, pageMetas, zoomLevel, isBook, containerSize, reportPage, completePositionMove]);
+  }, [
+    positionMove,
+    currentPage,
+    pageMetas,
+    zoomLevel,
+    isBook,
+    containerSize,
+    reportPage,
+    completePositionMove,
+    showBookPage,
+    setSlideOffset,
+  ]);
 
   // Hardware keys and page-turner pedals turn the page in book mode.
   React.useEffect(() => {
@@ -1347,7 +1412,13 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     alignItems: 'center',
     justifyContent: 'center',
   };
-  const bookSlots = zoomed ? [currentPage] : [currentPage - 1, currentPage, currentPage + 1];
+  const bookSlots = zoomed
+    ? [currentPage]
+    : [
+        fitSlideTarget !== null && fitSlideTarget < currentPage ? fitSlideTarget : currentPage - 1,
+        currentPage,
+        fitSlideTarget !== null && fitSlideTarget > currentPage ? fitSlideTarget : currentPage + 1,
+      ];
 
   // The root element stays the same across modes, so the size and zoom listeners stay attached.
   return (

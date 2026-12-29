@@ -642,10 +642,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             if (pageIndex == -1) pageIndex = pi
             if (pi != pageIndex || pi < 0) continue
 
-            val localY = contentY - pageYOffsets[pi]
-            val pdfX = (contentX - pageXOffsets[pi]) / renderScales[pi]
-            val pdfY = pageHeights[pi] - (localY / renderScales[pi])
-            pdfPoints.add(AnnotationPoint(pdfX, pdfY))
+            pdfPoints.add(pagePositionLayout(pi).pdfPoint(contentX, contentY))
         }
 
         if (pdfPoints.isEmpty() || pageIndex < 0) return
@@ -705,22 +702,14 @@ class ContinuousPdfView(context: Context) : View(context) {
         val pageIndex = pageIndexAtContentY(startCY)
         if (pageIndex < 0) return
 
-        val rs = renderScales[pageIndex]
-        val ph = pageHeights[pageIndex]
-        val localStartY = startCY - pageYOffsets[pageIndex]
-        val localEndY = endCY - pageYOffsets[pageIndex]
+        val layout = pagePositionLayout(pageIndex)
+        val pdfStart = layout.pdfPoint(startCX, startCY)
+        val pdfEnd = layout.pdfPoint(endCX, endCY)
 
-        // Convert to PDF coordinates
-        val pageX = pageXOffsets[pageIndex]
-        val pdfX1 = (startCX - pageX) / rs
-        val pdfY1 = ph - (localStartY / rs)
-        val pdfX2 = (endCX - pageX) / rs
-        val pdfY2 = ph - (localEndY / rs)
-
-        val left = minOf(pdfX1, pdfX2)
-        val right = maxOf(pdfX1, pdfX2)
-        val bottom = minOf(pdfY1, pdfY2)
-        val top = maxOf(pdfY1, pdfY2)
+        val left = minOf(pdfStart.x, pdfEnd.x)
+        val right = maxOf(pdfStart.x, pdfEnd.x)
+        val bottom = minOf(pdfStart.y, pdfEnd.y)
+        val top = maxOf(pdfStart.y, pdfEnd.y)
         val w = right - left
         val h = top - bottom
 
@@ -922,10 +911,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         val pageIndex = forcedPageIndex ?: pageIndexAtContentY(contentY)
         if (pageIndex < 0 || pageIndex >= pageYOffsets.size) return null
 
-        val localY = contentY - pageYOffsets[pageIndex]
-        val pdfX = (contentX - pageXOffsets[pageIndex]) / renderScales[pageIndex]
-        val pdfY = pageHeights[pageIndex] - (localY / renderScales[pageIndex])
-        return PdfTouchPoint(pageIndex, AnnotationPoint(pdfX, pdfY))
+        return PdfTouchPoint(pageIndex, pagePositionLayout(pageIndex).pdfPoint(contentX, contentY))
     }
 
     override fun computeScroll() {
@@ -939,25 +925,23 @@ class ContinuousPdfView(context: Context) : View(context) {
     }
 
     private fun constrainPan() {
-        val maxX = maxOf(0f, contentWidth * currentScale - width)
-        val maxY = maxOf(0f, totalHeight * currentScale - height)
-        panX = panX.coerceIn(0f, maxX)
-        panY = panY.coerceIn(0f, maxY)
+        panX = clampPan(panX, contentWidth, currentScale, width.toFloat())
+        panY = clampPan(panY, totalHeight, currentScale, height.toFloat())
     }
+
+    private fun pagePositionLayout(page: Int) = PagePositionLayout(
+        pageXOffsets[page],
+        pageYOffsets[page],
+        pageHeights[page].toFloat(),
+        renderScales[page]
+    )
 
     private fun positionLayout() = ViewPositionLayout(
         width.toFloat(),
         height.toFloat(),
         contentWidth,
         totalHeight,
-        pageYOffsets.indices.map { i ->
-            PagePositionLayout(
-                pageXOffsets[i],
-                pageYOffsets[i],
-                pageHeights[i].toFloat(),
-                renderScales[i]
-            )
-        }
+        pageYOffsets.indices.map(::pagePositionLayout)
     )
 
     private fun currentTransform() = ViewportTransform(panX, panY, currentScale)
