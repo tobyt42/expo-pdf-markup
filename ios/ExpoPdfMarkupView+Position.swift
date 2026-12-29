@@ -7,6 +7,17 @@ struct ViewPosition: Codable, Equatable {
   let zoom: CGFloat
 }
 
+struct PositionFitLayout: Equatable {
+  let document: ObjectIdentifier
+  let page: Int?
+  let size: CGSize
+}
+
+struct PositionFit {
+  let layout: PositionFitLayout
+  let scale: CGFloat
+}
+
 extension ExpoPdfMarkupView {
   func getPosition() -> ViewPosition? {
     cancelPositionMove()
@@ -36,9 +47,40 @@ extension ExpoPdfMarkupView {
   }
 
   private var positionZoom: CGFloat? {
-    let fit = pdfView.scaleFactorForSizeToFit
-    guard fit.isFinite, fit > 0 else { return nil }
+    guard let fit = positionFitScale() else { return nil }
     return pdfView.scaleFactor / fit
+  }
+
+  /// PDFKit's scaleFactorForSizeToFit can include changing safe-area insets, even for a
+  /// PDFView whose fitted page actually uses its full bounds. Remember the displayed fit
+  /// for this layout so a scroll or changing safe-area inset cannot change the reported zoom.
+  private func positionFitScale() -> CGFloat? {
+    guard let document = pdfView.document else { return nil }
+    let page = isBookMode ? pdfView.currentPage : nil
+    let size = pdfView.bounds.size
+    guard size.width > 0, size.height > 0 else { return nil }
+    let layout = PositionFitLayout(document: ObjectIdentifier(document),
+                                   page: page.map { document.index(for: $0) }, size: size)
+    if !pdfView.autoScales, let positionFit, positionFit.layout == layout {
+      return positionFit.scale
+    }
+
+    let scale: CGFloat
+    if pdfView.autoScales {
+      scale = pdfView.scaleFactor
+    } else if let page {
+      let visible = AnnotationCoordinates(page: page).visibleBounds.size
+      scale = min(size.width / visible.width, size.height / visible.height)
+    } else {
+      // Continuous vertical layout fits the widest visible page. This is also the fallback
+      // when the first position is requested after a pinch rather than while at fit.
+      let widest = (0 ..< document.pageCount).compactMap { document.page(at: $0) }
+        .map { AnnotationCoordinates(page: $0).visibleBounds.width }.max() ?? 0
+      scale = size.width / widest
+    }
+    guard scale.isFinite, scale > 0 else { return nil }
+    positionFit = PositionFit(layout: layout, scale: scale)
+    return scale
   }
 
   private func moveToPosition(_ target: PositionTarget, completion: @escaping (Bool) -> Void) {
@@ -50,11 +92,11 @@ extension ExpoPdfMarkupView {
       return
     }
     cancelAreaMarkup()
-    let preservedZoom = positionZoom
+    let changesBookPage = isBookMode && pdfView.currentPage !== page
+    let preservedZoom = changesBookPage ? positionZoom : nil
     let animate = target.animated && !UIAccessibility.isReduceMotionEnabled
     let slide = isBookMode ? preparePositionPageSlide(to: page, animated: animate) : nil
-    if let desiredZoom = target.zoom ?? (isBookMode ? preservedZoom : nil) {
-      let fit = pdfView.scaleFactorForSizeToFit
+    if let desiredZoom = target.zoom ?? preservedZoom, let fit = positionFitScale() {
       let scale = min(max(fit * desiredZoom, pdfView.minScaleFactor), pdfView.maxScaleFactor)
       if abs(pdfView.scaleFactor - scale) > 0.0001 {
         pdfView.scaleFactor = scale

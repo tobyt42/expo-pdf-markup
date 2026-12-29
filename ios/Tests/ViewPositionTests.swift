@@ -152,12 +152,15 @@ final class ViewPositionTests: XCTestCase {
       let result = try XCTUnwrap(view.getPosition())
       XCTAssertEqual(result.page, saved.page)
       XCTAssertEqual(result.zoom, saved.zoom, accuracy: 0.01)
-      XCTAssertEqual(result.point.y, saved.point.y, accuracy: 2)
-      // The landscape layout can no longer pan far enough to restore the saved x.
-      // The right edge of the page should align with the edge of the viewport.
       let page = try XCTUnwrap(view.pdfView.document?.page(at: saved.page))
       let rect = view.pdfView.convert(page.bounds(for: .cropBox), from: page)
-      XCTAssertEqual(rect.maxX, view.bounds.width, accuracy: 2)
+      let savedNative = CGPoint(x: saved.point.x + 100, y: saved.point.y + 80)
+      let presented = view.pdfView.convert(savedNative, from: page)
+      // With the new layout, a page may be centred or the saved spot may clamp to an edge.
+      XCTAssertEqual(presented.x, nearestLanding(within: view.bounds.width, pageExtent: rect.width,
+                                                 originalPoint: presented.x - rect.minX), accuracy: 2)
+      XCTAssertEqual(presented.y, nearestLanding(within: view.bounds.height, pageExtent: rect.height,
+                                                 originalPoint: presented.y - rect.minY), accuracy: 2)
     }
   }
 
@@ -208,6 +211,11 @@ final class ViewPositionTests: XCTestCase {
     }
   }
 
+  private func nearestLanding(within viewport: CGFloat, pageExtent: CGFloat, originalPoint: CGFloat) -> CGFloat {
+    if pageExtent < viewport { return originalPoint + (viewport - pageExtent) / 2 }
+    return originalPoint - min(max(originalPoint, 0), pageExtent - viewport)
+  }
+
   private func withView(
     mode: String = "continuous", rotation: Int = 0, test: (ExpoPdfMarkupView) throws -> Void
   ) throws {
@@ -244,7 +252,7 @@ final class ViewPositionTests: XCTestCase {
   }
 
   private func zoomIn(_ view: ExpoPdfMarkupView, factor: CGFloat = 2) {
-    view.pdfView.scaleFactor = view.pdfView.scaleFactorForSizeToFit * factor
+    view.pdfView.scaleFactor *= factor
     settle()
   }
 

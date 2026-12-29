@@ -9,6 +9,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   let onAnnotationsChanged = EventDispatcher()
   let onTextInputRequested = EventDispatcher()
   var positionMove: PositionMove?
+  var positionFit: PositionFit?
   private let positionTouchObserver = UITapGestureRecognizer(target: nil, action: nil)
 
   /// Draws ink in tiles above each page (see `InkPDFAnnotation`). Held here because
@@ -150,6 +151,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   func loadPdf(from source: String) {
     guard source != currentSource else { return }
     cancelPositionMove()
+    positionFit = nil
     cancelAreaMarkup()
     currentSource = source
 
