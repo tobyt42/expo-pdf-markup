@@ -97,14 +97,18 @@ class BookTurnPolicyTest {
     fun testDisabledEdgeTapsLeaveEdgeAvailableForPressAndZoom() {
         assertNull(BookTurnPolicy.edgeTapTurnFor("none", 1f, 900f, 1000f, 1f, false))
         assertNull(BookTurnPolicy.edgeTapTurnFor("none", 1f, 100f, 1000f, 1f, false))
-        assertTrue(BookTurnPolicy.doubleTapZooms("none", 1f, 900f, 1000f, 1f, false))
+        assertTrue(
+            BookTurnPolicy.doubleTapZooms(
+                BookTurnPolicy.edgeTapTurnFor("none", 1f, 900f, 1000f, 1f, false)
+            )
+        )
         assertEquals(BookTurnPolicy.SwipeAction.TURN, BookTurnPolicy.swipeActionFor("none", 1f))
     }
 
     // MARK: - Double taps
 
     private fun doubleTapZooms(x: Float, annotationMode: String = "none", scale: Float = 1f) =
-        BookTurnPolicy.doubleTapZooms(annotationMode, scale, x, viewWidth = 1000f, density = 1f)
+        BookTurnPolicy.doubleTapZooms(tap(x = x, annotationMode = annotationMode, scale = scale))
 
     @Test
     fun testDoubleTapOnAnEdgeDoesNotZoom() {

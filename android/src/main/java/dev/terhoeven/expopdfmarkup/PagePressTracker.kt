@@ -7,17 +7,24 @@ internal class PagePressTracker {
     private var downTime: Long? = null
     private var pendingPress: PagePress? = null
 
-    fun begin(time: Long, annotationMode: String) {
+    /** Called from GestureDetector.onDown, after any double-tap cancellation. */
+    fun begin(gestureDownTime: Long, annotationMode: String): PagePress? {
+        val previous = pendingPress
         cancel()
-        if (annotationMode == "none") downTime = time
+        if (annotationMode == "none") downTime = gestureDownTime
+        return previous
     }
 
-    fun singleTapUp(time: Long, press: PagePress?, edgeTurn: BookTurnPolicy.Direction? = null) {
-        if (downTime == time) pendingPress = if (edgeTurn == null) press else null
+    fun singleTapUp(
+        gestureDownTime: Long,
+        press: PagePress?,
+        edgeTurn: BookTurnPolicy.Direction? = null
+    ) {
+        if (downTime == gestureDownTime) pendingPress = if (edgeTurn == null) press else null
     }
 
-    fun confirm(time: Long): PagePress? {
-        if (downTime != time) return null
+    fun confirm(gestureDownTime: Long): PagePress? {
+        if (downTime != gestureDownTime) return null
         val press = pendingPress
         cancel()
         return press

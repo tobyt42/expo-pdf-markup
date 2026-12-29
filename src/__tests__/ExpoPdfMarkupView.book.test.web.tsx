@@ -806,6 +806,53 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     }
   );
 
+  it('uses the second touch-down to recognize a double tap across the timer boundary', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ displayMode: 'book', edgeTapsTurnPages: false, onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 380, 300);
+    pointer('pointerup', 380, 300);
+    act(() => jest.advanceTimersByTime(280));
+    pointer('pointerdown', 381, 301);
+    act(() => jest.advanceTimersByTime(80));
+    expect(onPagePress).not.toHaveBeenCalled();
+    pointer('pointerup', 381, 301);
+    finishAnimations();
+    expect(onPagePress).not.toHaveBeenCalled();
+
+    tap(200, 300);
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports distinct quick taps and a single tap followed by a drag', async () => {
+    setPageCount(1, 800, 1000);
+    const onPagePress = jest.fn();
+    await render({ onPagePress });
+    mockPageBounds(0, 0, 50, 400, 500);
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    tap(300, 300);
+    expect(onPagePress.mock.calls.map(([event]) => event.nativeEvent.point)).toEqual([
+      { x: 200, y: 500 },
+      { x: 600, y: 500 },
+    ]);
+    onPagePress.mockClear();
+
+    pointer('pointerdown', 100, 300);
+    pointer('pointerup', 100, 300);
+    act(() => jest.advanceTimersByTime(100));
+    drag(100, 200);
+    finishAnimations();
+    expect(onPagePress).toHaveBeenCalledTimes(1);
+    expect(onPagePress).toHaveBeenCalledWith({
+      nativeEvent: { page: 0, point: { x: 200, y: 500 } },
+    });
+  });
+
   describe('hardware keys', () => {
     it.each(['ArrowRight', 'ArrowDown', 'PageDown'])('%s turns to the next page', async (key) => {
       const onPageChanged = jest.fn();

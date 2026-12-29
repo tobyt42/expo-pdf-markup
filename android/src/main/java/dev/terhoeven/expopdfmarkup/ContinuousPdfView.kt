@@ -362,7 +362,6 @@ class ContinuousPdfView(context: Context) : View(context) {
         }
 
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> pagePressTracker.begin(event.downTime, annotationMode)
             MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_CANCEL -> pagePressTracker.cancel()
         }
 
@@ -1049,6 +1048,12 @@ class ContinuousPdfView(context: Context) : View(context) {
 
     private inner class GestureListener : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(e: MotionEvent): Boolean {
+            // GestureDetector calls onDoubleTap before onDown for a recognized double-tap.
+            // Otherwise a new down removes the previous confirmation message, so deliver any
+            // still-pending distinct press here before tracking the new gesture.
+            pagePressTracker.begin(e.downTime, annotationMode)?.let { press ->
+                onPagePressListener?.invoke(press.page, press.point)
+            }
             // Turn or pan is decided once per gesture, at touch down.
             bookSwipeAction = if (isBookMode) {
                 BookTurnPolicy.swipeActionFor(annotationMode, currentScale)
@@ -1127,16 +1132,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             pagePressTracker.cancel()
             // In book mode the first tap on an edge has already turned the page, so
             // the second is swallowed: a double-tap zooms only in the middle region.
-            if (isBookMode &&
-                !BookTurnPolicy.doubleTapZooms(
-                    annotationMode,
-                    currentScale,
-                    e.x,
-                    width.toFloat(),
-                    density,
-                    edgeTapsTurnPages
-                )
-            ) {
+            if (isBookMode && !BookTurnPolicy.doubleTapZooms(bookEdgeTapTurn(e))) {
                 return true
             }
             val targetScale = if (currentScale > minScale * 1.5f) minScale else minScale * 2.5f

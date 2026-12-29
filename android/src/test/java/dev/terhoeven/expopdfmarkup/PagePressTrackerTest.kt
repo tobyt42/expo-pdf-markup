@@ -47,14 +47,29 @@ class PagePressTrackerTest {
         val tracker = PagePressTracker()
         tracker.begin(1L, "none")
         tracker.singleTapUp(1L, point)
-        tracker.begin(2L, "none")
+        // GestureDetector calls onDoubleTap before onDown for the second tap, then
+        // only onDoubleTapEvent for the second release.
         tracker.cancel()
-        tracker.singleTapUp(2L, point)
+        assertNull(tracker.begin(2L, "none"))
         assertNull(tracker.confirm(1L))
         assertNull(tracker.confirm(2L))
         tracker.begin(3L, "none")
         tracker.singleTapUp(3L, point)
         assertEquals(point, tracker.confirm(3L))
+    }
+
+    @Test
+    fun distinctRapidTapsBothReportEvenIfFirstConfirmationIsDiscarded() {
+        val tracker = PagePressTracker()
+        tracker.begin(1L, "none")
+        tracker.singleTapUp(1L, point)
+        // For a new down that isn't a double tap, Android removes its first pending
+        // confirmation message and calls onDown without onDoubleTap.
+        assertEquals(point, tracker.begin(2L, "none"))
+        assertNull(tracker.confirm(1L))
+        val secondPress = PagePress(2, AnnotationPoint(200f, 400f))
+        tracker.singleTapUp(2L, secondPress)
+        assertEquals(secondPress, tracker.confirm(2L))
     }
 
     @Test
