@@ -490,8 +490,13 @@ type PendingPagePress = {
   clientX: number;
   clientY: number;
   timeStamp: number;
+  waitingForSecondUp: boolean;
   timer: ReturnType<typeof setTimeout>;
 };
+
+function containsPoint(rect: DOMRect, x: number, y: number): boolean {
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+}
 
 export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   const {
@@ -964,10 +969,11 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }, [isBook, doc, pageMetas, reportPage]);
 
   // -------------------------------------------------------------------------
-  // Book mode gestures: swipes and edge taps
+  // Pointer gestures: page presses, book swipes and edge taps
   // -------------------------------------------------------------------------
 
-  function cancelBookGesture() {
+  function cancelPointerGesture() {
+    if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
     const gesture = gestureRef.current;
     gestureRef.current = null;
     if (gesture?.kind === 'turn' && slideOffsetRef.current !== 0 && turnTimerRef.current == null) {
@@ -980,7 +986,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     activePointersRef.current.add(e.pointerId);
     if (activePointersRef.current.size > 1) {
       // A second finger means a pinch, never a turn.
-      cancelBookGesture();
+      cancelPointerGesture();
       return;
     }
     if (e.button !== 0 || annotationMode !== 'none') return;
@@ -990,6 +996,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         ? 'turn'
         : 'pan';
     if (kind === 'turn') finishPendingTurn();
+    if (onPagePress && e.isPrimary) checkSecondTap(e);
     gestureRef.current = {
       startedAt: e.timeStamp,
       reportPress: !!onPagePress && e.isPrimary,
@@ -1014,7 +1021,10 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     if (!gesture) return;
     const dx = e.clientX - gesture.startX;
     const dy = e.clientY - gesture.startY;
-    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) gesture.moved = true;
+    if (!gesture.moved && Math.hypot(dx, dy) >= TAP_SLOP_PX) {
+      gesture.moved = true;
+      if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
+    }
     if (gesture.kind === 'pan') {
       const el = scrollContainerRef.current;
       if (el) {
@@ -1033,25 +1043,17 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
   }
 
   function reportPagePress(e: React.PointerEvent<HTMLDivElement>, gesture: PageGesture) {
-    if (!onPagePress || !gesture.reportPress || annotationMode !== 'none') return;
-    if (e.timeStamp - gesture.startedAt >= MAX_PRESS_DURATION_MS) return;
-    if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX) return;
+    if (!onPagePress || !gesture.reportPress || annotationMode !== 'none') return false;
+    if (e.timeStamp - gesture.startedAt >= MAX_PRESS_DURATION_MS) return false;
+    if (Math.hypot(e.clientX - gesture.startX, e.clientY - gesture.startY) >= TAP_SLOP_PX)
+      return false;
     const pages = isBook ? [currentPageRef.current] : pageMetas.keys();
     for (const page of pages) {
       const rect = pageContainerRefs.current[page]?.getBoundingClientRect();
       if (!rect || rect.width <= 0 || rect.height <= 0) continue;
       if (
-        e.clientX < rect.left ||
-        e.clientX > rect.right ||
-        e.clientY < rect.top ||
-        e.clientY > rect.bottom
-      )
-        continue;
-      if (
-        gesture.startX < rect.left ||
-        gesture.startX > rect.right ||
-        gesture.startY < rect.top ||
-        gesture.startY > rect.bottom
+        !containsPoint(rect, e.clientX, e.clientY) ||
+        !containsPoint(rect, gesture.startX, gesture.startY)
       )
         continue;
       const meta = pageMetas[page]!;
@@ -1062,7 +1064,37 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         y: ((rect.bottom - e.clientY) * meta.pdfHeight) / rect.height,
       };
       queuePagePress(page, point, e);
-      return;
+      return true;
+    }
+    return false;
+  }
+
+  function flushPendingPagePress() {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingPressRef.current = null;
+    onPagePressRef.current?.({ nativeEvent: { page: pending.page, point: pending.point } });
+  }
+
+  // A second touch must begin within the double-tap interval. Hold the first report until
+  // that touch becomes a tap, drag or long press, even if its release falls after the interval.
+  function checkSecondTap(e: React.PointerEvent<HTMLDivElement>) {
+    const pending = pendingPressRef.current;
+    if (!pending) return;
+    const rect = pageContainerRefs.current[pending.page]?.getBoundingClientRect();
+    if (
+      (!isBook || currentPageRef.current === pending.page) &&
+      rect &&
+      containsPoint(rect, e.clientX, e.clientY) &&
+      e.timeStamp - pending.timeStamp <= DOUBLE_TAP_INTERVAL_MS &&
+      Math.hypot(e.clientX - pending.clientX, e.clientY - pending.clientY) <= DOUBLE_TAP_SLOP_PX
+    ) {
+      clearTimeout(pending.timer);
+      pending.waitingForSecondUp = true;
+      pending.timer = setTimeout(flushPendingPagePress, MAX_PRESS_DURATION_MS);
+    } else {
+      flushPendingPagePress();
     }
   }
 
@@ -1074,27 +1106,20 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     e: React.PointerEvent<HTMLDivElement>
   ) {
     const pending = pendingPressRef.current;
-    if (pending) {
+    if (pending?.waitingForSecondUp && pending.page === page) {
       clearTimeout(pending.timer);
       pendingPressRef.current = null;
-      if (
-        pending.page === page &&
-        e.timeStamp - pending.timeStamp <= DOUBLE_TAP_INTERVAL_MS &&
-        Math.hypot(e.clientX - pending.clientX, e.clientY - pending.clientY) <= DOUBLE_TAP_SLOP_PX
-      )
-        return;
-      onPagePressRef.current?.({ nativeEvent: { page: pending.page, point: pending.point } });
+      return;
     }
+    flushPendingPagePress();
     pendingPressRef.current = {
       page,
       point,
       clientX: e.clientX,
       clientY: e.clientY,
       timeStamp: e.timeStamp,
-      timer: setTimeout(() => {
-        pendingPressRef.current = null;
-        onPagePressRef.current?.({ nativeEvent: { page, point } });
-      }, DOUBLE_TAP_INTERVAL_MS),
+      waitingForSecondUp: false,
+      timer: setTimeout(flushPendingPagePress, DOUBLE_TAP_INTERVAL_MS),
     };
   }
 
@@ -1110,11 +1135,14 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
         const rect = e.currentTarget.getBoundingClientRect();
         const direction = classifyTap(e.clientX - rect.left, containerWidth);
         if (direction) {
+          if (pendingPressRef.current?.waitingForSecondUp) flushPendingPagePress();
           turnPage(direction);
           return;
         }
       }
-      reportPagePress(e, gesture);
+      if (!reportPagePress(e, gesture) && pendingPressRef.current?.waitingForSecondUp) {
+        flushPendingPagePress();
+      }
       return;
     }
     if (gesture.kind !== 'turn') return;
@@ -1126,7 +1154,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
 
   function handlePointerCancel(e: React.PointerEvent<HTMLDivElement>) {
     activePointersRef.current.delete(e.pointerId);
-    cancelBookGesture();
+    cancelPointerGesture();
   }
 
   const handleAnnotationAdded = React.useCallback(

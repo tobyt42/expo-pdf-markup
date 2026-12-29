@@ -355,7 +355,7 @@ extension ExpoPdfMarkupView {
   /// Whether `other` has to wait for `gesture` to fail: PDFKit's own double-tap zoom waits for
   /// the edge double-tap, so a double-tap zooms only in the middle region.
   func bookGesture(_ gesture: UIGestureRecognizer, isRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-    guard gesture === bookEdgeDoubleTapGesture, other !== gesture,
+    guard edgeTapsTurnPages, gesture === bookEdgeDoubleTapGesture, other !== gesture,
           let tap = other as? UITapGestureRecognizer else { return false }
     return tap.numberOfTapsRequired >= 2
   }
@@ -369,6 +369,7 @@ extension ExpoPdfMarkupView {
 
     let tap = UITapGestureRecognizer(target: self, action: #selector(handleBookTapGesture(_:)))
     tap.delegate = delegate
+    tap.cancelsTouchesInView = edgeTapsTurnPages
     pdfView.addGestureRecognizer(tap)
     bookTapGesture = tap
 
@@ -377,6 +378,7 @@ extension ExpoPdfMarkupView {
       action: #selector(handleBookEdgeDoubleTapGesture(_:))
     )
     edgeDoubleTap.numberOfTapsRequired = 2
+    edgeDoubleTap.isEnabled = edgeTapsTurnPages
     edgeDoubleTap.delegate = delegate
     pdfView.addGestureRecognizer(edgeDoubleTap)
     bookEdgeDoubleTapGesture = edgeDoubleTap
