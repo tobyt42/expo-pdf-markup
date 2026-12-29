@@ -124,6 +124,22 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
         pdfView.scrollToPage(pageIndex)
     }
 
+    internal fun showPoint(
+        page: Int,
+        point: AnnotationPoint,
+        topInset: Float,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) = pdfView.showPoint(page, point, topInset, animated, onComplete)
+
+    internal fun getPosition(): ViewPosition? = pdfView.getPosition()
+
+    internal fun restorePosition(
+        position: ViewPosition,
+        animated: Boolean,
+        onComplete: (Boolean) -> Unit
+    ) = pdfView.restorePosition(position, animated, onComplete)
+
     fun setPageBackgroundColor(color: Int?) {
         pdfView.pageBackgroundColor = color ?: android.graphics.Color.rgb(235, 235, 235)
         pdfView.setBackgroundColor(pdfView.pageBackgroundColor)

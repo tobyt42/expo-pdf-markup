@@ -11,6 +11,10 @@ public class ExpoPdfMarkupModule: Module {
       }
     }
 
+    AsyncFunction("showPoint", showPoint).runOnQueue(.main)
+    AsyncFunction("getPosition", getPosition).runOnQueue(.main)
+    AsyncFunction("restorePosition", restorePosition).runOnQueue(.main)
+
     View(ExpoPdfMarkupView.self) {
       Prop("source") { (view: ExpoPdfMarkupView, source: String) in
         view.loadPdf(from: source)
@@ -66,5 +70,50 @@ public class ExpoPdfMarkupModule: Module {
 
       Events("onPageChanged", "onLoadComplete", "onError", "onAnnotationsChanged", "onTextInputRequested")
     }
+  }
+
+  private func showPoint(viewTag: Int, options: [String: Any], promise: Promise) {
+    guard let view = appContext?.findView(withTag: viewTag, ofType: ExpoPdfMarkupView.self),
+          let page = Self.pageIndex(options["page"]), let point = Self.point(options["point"]) else {
+      promise.resolve(false)
+      return
+    }
+    let inset = (options["topInset"] as? NSNumber)?.doubleValue ?? 0
+    let animated = options["animated"] as? Bool ?? false
+    view.showPoint(page: page, point: point, topInset: CGFloat(inset), animated: animated) {
+      promise.resolve($0)
+    }
+  }
+
+  private func getPosition(viewTag: Int, promise: Promise) {
+    let position = appContext?.findView(withTag: viewTag, ofType: ExpoPdfMarkupView.self)?.getPosition()
+    let result: [String: Any]? = position.map {
+      ["page": $0.page, "point": ["x": Double($0.point.x), "y": Double($0.point.y)], "zoom": Double($0.zoom)]
+    }
+    promise.resolve(result as Any?)
+  }
+
+  private func restorePosition(viewTag: Int, position: [String: Any], options: [String: Any], promise: Promise) {
+    guard let view = appContext?.findView(withTag: viewTag, ofType: ExpoPdfMarkupView.self),
+          let page = Self.pageIndex(position["page"]), let point = Self.point(position["point"]),
+          let zoom = position["zoom"] as? NSNumber else {
+      promise.resolve(false)
+      return
+    }
+    view.restorePosition(ViewPosition(page: page, point: point, zoom: CGFloat(zoom.doubleValue)),
+                         animated: options["animated"] as? Bool ?? false) {
+      promise.resolve($0)
+    }
+  }
+
+  private static func pageIndex(_ value: Any?) -> Int? {
+    guard let number = value as? NSNumber else { return nil }
+    return Int(exactly: number.doubleValue)
+  }
+
+  private static func point(_ value: Any?) -> AnnotationPoint? {
+    guard let point = value as? [String: Any], let x = point["x"] as? NSNumber,
+          let y = point["y"] as? NSNumber else { return nil }
+    return AnnotationPoint(x: CGFloat(x.doubleValue), y: CGFloat(y.doubleValue))
   }
 }
