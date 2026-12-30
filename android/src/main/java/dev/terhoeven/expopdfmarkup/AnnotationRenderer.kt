@@ -19,13 +19,22 @@ object AnnotationRenderer {
         renderScale: Float,
         pageHeight: Int,
         context: Context,
-        opacity: Float = 1f
+        opacity: Float = 1f,
+        darkPages: Boolean = false
     ) {
         if (opacity == 0f) return
         for (annotation in annotations) {
             if (annotation.page != pageIndex) continue
             when (annotation.type) {
-                "ink" -> drawInk(canvas, annotation, pageYOffset, renderScale, pageHeight, opacity)
+                "ink" -> drawInk(
+                    canvas,
+                    annotation,
+                    pageYOffset,
+                    renderScale,
+                    pageHeight,
+                    opacity,
+                    darkPages
+                )
 
                 "highlight" -> drawHighlight(
                     canvas,
@@ -33,7 +42,8 @@ object AnnotationRenderer {
                     pageYOffset,
                     renderScale,
                     pageHeight,
-                    opacity
+                    opacity,
+                    darkPages
                 )
 
                 "underline" -> drawUnderline(
@@ -42,7 +52,8 @@ object AnnotationRenderer {
                     pageYOffset,
                     renderScale,
                     pageHeight,
-                    opacity
+                    opacity,
+                    darkPages
                 )
 
                 "freeText", "text" -> drawFreeText(
@@ -52,7 +63,8 @@ object AnnotationRenderer {
                     renderScale,
                     pageHeight,
                     context,
-                    opacity
+                    opacity,
+                    darkPages
                 )
 
                 "stamp" -> drawStamp(
@@ -61,7 +73,8 @@ object AnnotationRenderer {
                     pageYOffset,
                     renderScale,
                     pageHeight,
-                    opacity
+                    opacity,
+                    darkPages
                 )
             }
         }
@@ -103,11 +116,12 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        opacity: Float
+        opacity: Float,
+        darkPages: Boolean
     ) {
         val paths = annotation.paths ?: return
         val paint = Paint().apply {
-            color = AnnotationSerializer.colorFromHex(annotation.color)
+            color = DarkPageColors.annotationPaint(annotation.color, darkPages)
             alpha = fadedAlpha(alpha, opacity)
             strokeWidth = (annotation.lineWidth ?: 2f) * renderScale
             style = Paint.Style.STROKE
@@ -133,11 +147,12 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        opacity: Float
+        opacity: Float,
+        darkPages: Boolean
     ) {
         val bounds = annotation.bounds ?: return
         val alpha = annotation.alpha ?: 0.5f
-        val color = AnnotationSerializer.colorFromHex(annotation.color)
+        val color = DarkPageColors.annotationPaint(annotation.color, darkPages)
         val paint = Paint().apply {
             this.color = color
             this.alpha = fadedAlpha((alpha * 255).toInt(), opacity)
@@ -157,11 +172,12 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        opacity: Float
+        opacity: Float,
+        darkPages: Boolean
     ) {
         val bounds = annotation.bounds ?: return
         val paint = Paint().apply {
-            color = AnnotationSerializer.colorFromHex(annotation.color)
+            color = DarkPageColors.annotationPaint(annotation.color, darkPages)
             alpha = fadedAlpha(alpha, opacity)
             strokeWidth = 1f * renderScale
             style = Paint.Style.STROKE
@@ -180,12 +196,13 @@ object AnnotationRenderer {
         renderScale: Float,
         pageHeight: Int,
         context: Context,
-        opacity: Float
+        opacity: Float,
+        darkPages: Boolean
     ) {
         val bounds = annotation.bounds ?: return
         val text = annotation.contents ?: return
         val paint = Paint().apply {
-            color = AnnotationSerializer.colorFromHex(annotation.color)
+            color = DarkPageColors.annotationPaint(annotation.color, darkPages)
             alpha = fadedAlpha(alpha, opacity)
             textSize = (annotation.fontSize ?: 16f) * renderScale
             typeface = resolveTypeface(context, annotation.fontFamily)
@@ -202,7 +219,8 @@ object AnnotationRenderer {
         pageYOffset: Float,
         renderScale: Float,
         pageHeight: Int,
-        opacity: Float
+        opacity: Float,
+        darkPages: Boolean
     ) {
         val bounds = annotation.bounds ?: return
         val text = annotation.text ?: return
@@ -213,7 +231,7 @@ object AnnotationRenderer {
         val rect = RectF(left, top, right, bottom)
 
         val paint = Paint().apply {
-            color = AnnotationSerializer.colorFromHex(annotation.color)
+            color = DarkPageColors.annotationPaint(annotation.color, darkPages)
             alpha = fadedAlpha(alpha, opacity)
             textSize = rect.height() * 0.7f
             textAlign = Paint.Align.CENTER
