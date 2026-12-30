@@ -162,6 +162,10 @@ class ExpoPdfMarkupView(context: Context, appContext: AppContext) : ExpoView(con
         pdfView.setBackgroundColor(pdfView.pageBackgroundColor)
     }
 
+    fun setDarkPages(enabled: Boolean?) {
+        pdfView.darkPages = enabled == true
+    }
+
     fun loadAnnotations(json: String?) {
         pendingAnnotationsJson = json
         pdfView.loadAnnotations(json)
