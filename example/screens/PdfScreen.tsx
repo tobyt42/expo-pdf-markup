@@ -1,4 +1,4 @@
-import { ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
+import { darkPageAnnotationColor, ExpoPdfMarkupView } from '@tobyt/expo-pdf-markup';
 import type {
   AnnotationMode,
   AnnotationPoint,
@@ -13,6 +13,7 @@ import type {
 import { useRef, useState } from 'react';
 import {
   Modal,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -35,10 +36,13 @@ const MODES: { label: string; mode: AnnotationMode }[] = [
 ];
 
 const COLORS = [
+  { label: 'Black', value: '#000000' },
   { label: 'Red', value: '#FF0000' },
   { label: 'Blue', value: '#0000FF' },
   { label: 'Yellow', value: '#FFFF00' },
   { label: 'Green', value: '#00CC00' },
+  { label: 'Purple', value: '#4A126A' },
+  { label: 'Light blue', value: '#A9CDEF' },
 ];
 
 const STAMPS: StampDefinition[] = [
@@ -105,6 +109,9 @@ export default function PdfScreen({
   const [armedStamp, setArmedStamp] = useState<StampDefinition | null>(null);
 
   const [displayMode, setDisplayMode] = useState<DisplayMode>('continuous');
+  const [darkPages, setDarkPages] = useState(false);
+  const darkSwatches =
+    darkPages && (Platform.OS !== 'ios' || parseInt(String(Platform.Version), 10) >= 16);
   const [pageReadout, setPageReadout] = useState<PageReadout | null>(null);
   const [edgeTapsTurnPages, setEdgeTapsTurnPages] = useState(true);
   const [pagePress, setPagePress] = useState<{ page: number; point: AnnotationPoint } | null>(null);
@@ -213,6 +220,7 @@ export default function PdfScreen({
           ref={pdfRef}
           source={pdfPath}
           displayMode={displayMode}
+          darkPages={darkPages}
           edgeTapsTurnPages={edgeTapsTurnPages}
           onPagePress={({ nativeEvent }) => handlePagePress(nativeEvent)}
           markers={JSON.stringify(markerData)}
@@ -253,7 +261,7 @@ export default function PdfScreen({
                 id: 'link-back',
                 page: Math.min(1, pageCount - 1),
                 point: { x: 180, y: 400 },
-                color: '#215E9E',
+                color: documentId === 'dark-pages' ? 'rgb(33, 94, 158)' : '#215E9E',
                 variant: 'outlined',
                 icon: 'arrow-back',
                 label: 'Go to start',
@@ -300,6 +308,10 @@ export default function PdfScreen({
           </Text>
         </View>
 
+        <View style={[styles.toolbarRow, styles.displayRow]}>
+          <Text style={styles.buttonText}>Dark pages</Text>
+          <Switch accessibilityLabel="Dark pages" value={darkPages} onValueChange={setDarkPages} />
+        </View>
         <View style={[styles.toolbarRow, styles.displayRow]}>
           <Text style={styles.buttonText}>Edge taps turn pages</Text>
           <Switch value={edgeTapsTurnPages} onValueChange={setEdgeTapsTurnPages} />
@@ -386,13 +398,13 @@ export default function PdfScreen({
           </ScrollView>
         )}
 
-        <View style={styles.toolbarRow}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.toolbarRow}>
           {COLORS.map(({ label, value }) => (
             <Pressable
               key={value}
               style={[
                 styles.colorButton,
-                { backgroundColor: value },
+                { backgroundColor: darkSwatches ? darkPageAnnotationColor(value) : value },
                 annotationColor === value && styles.colorButtonActive,
               ]}
               onPress={() => onAnnotationColorChange(value)}
@@ -411,7 +423,7 @@ export default function PdfScreen({
           >
             <Text style={styles.buttonText}>Annotations</Text>
           </Pressable>
-        </View>
+        </ScrollView>
       </View>
 
       <Modal visible={textDialogVisible} transparent animationType="fade">
