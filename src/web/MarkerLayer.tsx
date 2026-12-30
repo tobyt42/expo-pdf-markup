@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { Marker } from '../ExpoPdfMarkup.types';
 import { markerLayout } from './markers';
+import { DARK_PAGE_BACKGROUND, darkPageCssColor } from './darkPages';
 import type { PdfPageMeta } from './types';
 
 export const markerPulseStyles = `
@@ -69,6 +70,7 @@ type MarkerLayerProps = {
   meta: PdfPageMeta;
   zoomLevel: number;
   keyboardEnabled: boolean;
+  darkPages: boolean;
   pulsing: ReadonlySet<string>;
   onPress: (id: string) => void;
 };
@@ -78,15 +80,21 @@ function MarkerView({
   meta,
   zoomLevel,
   keyboardEnabled,
+  darkPages,
   pulsing,
   onPress,
 }: Omit<MarkerLayerProps, 'markers'> & { marker: Marker }) {
   const { circle, touch, label, fontSize } = markerLayout(marker, meta, meta.scale * zoomLevel);
   const { scale } = meta;
   const filled = marker.variant !== 'outlined';
+  const color = React.useMemo(
+    () => (darkPages ? darkPageCssColor(marker.color) : marker.color),
+    [darkPages, marker.color]
+  );
+  const background = darkPages ? DARK_PAGE_BACKGROUND : '#fff';
   const glyphColor = React.useMemo(
-    () => (filled ? contrastingColor(marker.color) : marker.color),
-    [filled, marker.color]
+    () => (filled ? contrastingColor(color) : color),
+    [filled, color]
   );
   const buttonRef = React.useRef<HTMLButtonElement>(null);
   React.useLayoutEffect(() => {
@@ -129,9 +137,9 @@ function MarkerView({
           ...positioned(circle),
           borderRadius: '50%',
           boxSizing: 'border-box',
-          backgroundColor: filled ? marker.color : '#fff',
-          border: filled ? undefined : `${2 * scale}px solid ${marker.color}`,
-          outline: marker.selected ? `${2 * scale}px solid ${marker.color}` : undefined,
+          backgroundColor: filled ? color : background,
+          border: filled ? undefined : `${2 * scale}px solid ${color}`,
+          outline: marker.selected ? `${2 * scale}px solid ${color}` : undefined,
           outlineOffset: marker.selected ? 2 * scale : undefined,
           display: 'flex',
           justifyContent: 'center',
@@ -153,8 +161,8 @@ function MarkerView({
             boxSizing: 'border-box',
             borderRadius: 2 * scale,
             paddingInline: 2 * scale,
-            backgroundColor: '#fff',
-            color: marker.color,
+            backgroundColor: background,
+            color,
             font: `bold ${fontSize * scale}px/${label.height * scale}px sans-serif`,
             textAlign: 'center',
             whiteSpace: 'nowrap',
