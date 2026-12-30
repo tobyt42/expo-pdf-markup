@@ -30,7 +30,18 @@ workflow uploads the XCTest result bundle.
 The full iOS 27.0 run completed 190 tests. It reproduced the four known iOS 27
 page-press zoom assertions documented in [marker validation](marker-validation.md)
 and one existing marker rendering test's harness zoom assertion. All six dark-page
-cases passed. The full iOS 26.4 run was started to check the existing suite.
+cases passed. The full iOS 26.4 run on the iPhone 17 Pro Max simulator passed all
+190 XCTest tests, including the complete existing suite. A final targeted run
+passed all seven dark-page cases after adding a test for returning to previously
+displayed pages when the setting changes offscreen.
+
+Actual Maestro touches in the integrated Expo example on iOS 27.0 switched the
+supplied score to dark pages, double-tapped to zoom, restored the light page and
+switched back to dark while still zoomed. Page 1 of 2 remained selected. Device
+screenshots of the score region contained exact `#181818` paper and `#E7E7E7`
+content in dark mode, and `#FFFFFF` paper and `#000000` content in light mode.
+The entire score region was pixel-for-pixel identical before and after the
+light/dark switch cycle at zoom.
 
 TypeScript QA passed with 611 Jest tests in 42 suites, following the integration of
 the web implementation and shared fixture. SwiftLint reported warnings and no

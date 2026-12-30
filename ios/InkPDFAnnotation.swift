@@ -584,6 +584,7 @@ final class InkOverlayProvider: NSObject, PDFPageOverlayViewProvider {
     guard let overlay = overlayView as? InkPageOverlayView else { return }
     overlays.add(overlay)
     overlay.activate()
+    overlay.setDarkPages(darkPages)
     overlay.reload()
   }
 

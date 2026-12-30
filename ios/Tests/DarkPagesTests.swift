@@ -232,6 +232,29 @@ final class DarkPagesTests: XCTestCase {
     XCTAssertEqual(events, 0)
   }
 
+  @MainActor func testDarkPagesUpdatesWhenReturningToAPreviouslyDisplayedPage() throws {
+    let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 600, height: 800)).pdfData { context in
+      for _ in 0 ..< 3 {
+        context.beginPage()
+      }
+    }
+    let harness = try InkRenderHarness(document: XCTUnwrap(PDFDocument(data: data)))
+    defer { harness.tearDown() }
+    let view = harness.view
+    view.setDisplayMode("book")
+    let center = CGPoint(x: 300, y: 400)
+    let first = try harness.render(zoom: 1, centeredOn: center, page: 0)
+    try assertPixel(RGBAImage(first).rgb(x: first.width / 2, y: first.height / 2), expected: SIMD3(255, 255, 255))
+    _ = try harness.render(zoom: 1, centeredOn: center, page: 2)
+    view.setDarkPages(true)
+    let dark = try harness.render(zoom: 1, centeredOn: center, page: 0)
+    try assertPixel(RGBAImage(dark).rgb(x: dark.width / 2, y: dark.height / 2), expected: SIMD3(24, 24, 24))
+    _ = try harness.render(zoom: 1, centeredOn: center, page: 2)
+    view.setDarkPages(false)
+    let light = try harness.render(zoom: 1, centeredOn: center, page: 0)
+    try assertPixel(RGBAImage(light).rgb(x: light.width / 2, y: light.height / 2), expected: SIMD3(255, 255, 255))
+  }
+
   @MainActor func testTwoViewsCanUseDifferentPageAppearances() throws {
     let document = try InkRenderHarness.blankDocument()
     let harness = try InkRenderHarness(document: document)
