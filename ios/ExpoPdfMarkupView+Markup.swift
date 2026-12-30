@@ -81,7 +81,7 @@ extension ExpoPdfMarkupView {
   func refreshAreaMarkupPreviewColor() {
     let color = displayAnnotationColor
     if currentMode == "highlight" {
-      markupPreviewLayer?.fillColor = color.withAlphaComponent(0.5).cgColor
+      markupPreviewLayer?.fillColor = color.withAlphaComponent(0.5 * (darkPages ? color.cgColor.alpha : 1)).cgColor
       markupPreviewLayer?.strokeColor = nil
     } else {
       markupPreviewLayer?.fillColor = nil

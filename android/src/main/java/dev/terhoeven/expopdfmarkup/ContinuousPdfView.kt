@@ -359,9 +359,10 @@ class ContinuousPdfView(context: Context) : View(context) {
         if (isDragging && dragStartPoint != null && dragCurrentPoint != null) {
             val startSP = dragStartPoint!!
             val curSP = dragCurrentPoint!!
+            val previewAlpha = if (annotationMode == "highlight") 80 else 255
             val paint = Paint().apply {
                 color = DarkPageColors.annotationPaint(annotationColor, darkPages)
-                alpha = if (annotationMode == "highlight") 80 else 255
+                alpha = DarkPageColors.markupAlpha(color, previewAlpha, darkPages)
                 style = if (annotationMode == "highlight") Paint.Style.FILL else Paint.Style.STROKE
                 strokeWidth = if (annotationMode == "underline") 1f * currentScale else 0f
                 isAntiAlias = true

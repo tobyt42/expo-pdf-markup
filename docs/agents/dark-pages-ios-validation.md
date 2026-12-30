@@ -47,6 +47,12 @@ TypeScript QA passed with 611 Jest tests in 42 suites, following the integration
 the web implementation and shared fixture. SwiftLint reported warnings and no
 serious violations.
 
+The review follow-up passed 27 targeted XCTest tests on iOS 26.4 covering DarkPages,
+AreaMarkup and InkSharpness. It adds a device-pixel regression for the source alpha of a
+translucent highlight during input and after commit, and for a translucent read-only
+underline at half layer opacity. The shared tile reconciliation retains independent paper
+and annotation caches.
+
 ## Implementation
 
 On iOS 16 and later, the existing PDF page overlay renders the PDF's content and

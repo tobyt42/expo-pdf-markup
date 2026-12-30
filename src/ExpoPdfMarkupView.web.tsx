@@ -128,6 +128,15 @@ function annotationFontFamilies(annotations: Annotation[], pageIndex: number): s
   ];
 }
 
+function dragBounds(start: { x: number; y: number }, end: { x: number; y: number }): DOMRect {
+  return new DOMRect(
+    Math.min(start.x, end.x),
+    Math.min(start.y, end.y),
+    Math.abs(start.x - end.x),
+    Math.abs(start.y - end.y)
+  );
+}
+
 function PageView({
   doc,
   pageIndex,
@@ -265,10 +274,13 @@ function PageView({
         previewAnnotationId: moveTargetRef.current?.id ?? null,
         previewAnnotation: movePreviewRef.current,
       });
+      const hasPreview = (liveInkPoints && liveInkPoints.length > 1) || dragRect;
+      const previewColor =
+        darkPages && hasPreview ? darkPageCssColor(annotationColor) : annotationColor;
       // Live ink preview
       if (liveInkPoints && liveInkPoints.length > 1) {
         ctx.save();
-        ctx.strokeStyle = darkPages ? darkPageCssColor(annotationColor) : annotationColor;
+        ctx.strokeStyle = previewColor;
         ctx.lineWidth = annotationLineWidth * meta.scale;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -285,7 +297,7 @@ function PageView({
       // Live drag rect preview (highlight/underline)
       if (dragRect) {
         ctx.save();
-        ctx.strokeStyle = darkPages ? darkPageCssColor(annotationColor) : annotationColor;
+        ctx.strokeStyle = previewColor;
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.strokeRect(dragRect.x, dragRect.y, dragRect.width, dragRect.height);
@@ -315,14 +327,7 @@ function PageView({
       const start = dragStartRef.current;
       const current = dragCurrentRef.current;
       const dragRect =
-        pointerDownRef.current && start && current
-          ? new DOMRect(
-              Math.min(start.x, current.x),
-              Math.min(start.y, current.y),
-              Math.abs(start.x - current.x),
-              Math.abs(start.y - current.y)
-            )
-          : undefined;
+        pointerDownRef.current && start && current ? dragBounds(start, current) : undefined;
       redrawAnnotations(pointerDownRef.current ? inkPointsRef.current : undefined, dragRect);
     }
     if (fontFamilies.length > 0 && typeof document !== 'undefined') {
@@ -410,11 +415,7 @@ function PageView({
     } else if (annotationMode === 'highlight' || annotationMode === 'underline') {
       dragCurrentRef.current = pt;
       const start = dragStartRef.current!;
-      const minX = Math.min(start.x, pt.x);
-      const minY = Math.min(start.y, pt.y);
-      const w = Math.abs(pt.x - start.x);
-      const h = Math.abs(pt.y - start.y);
-      redrawAnnotations(undefined, new DOMRect(minX, minY, w, h));
+      redrawAnnotations(undefined, dragBounds(start, pt));
     } else if (annotationMode === 'move') {
       const target = moveTargetRef.current;
       const startPdfPoint = moveStartPdfRef.current;
@@ -464,12 +465,16 @@ function PageView({
       dragStartRef.current = null;
       dragCurrentRef.current = null;
       if (!start) return;
-      const minX = Math.min(start.x, pt.x);
-      const minY = Math.min(start.y, pt.y);
-      const maxX = Math.max(start.x, pt.x);
-      const maxY = Math.max(start.y, pt.y);
-      if (maxX - minX < 2 || maxY - minY < 2) return;
-      const bounds = canvasRectToPdfBounds(minX, minY, maxX, maxY, scale, pdfHeight);
+      const rect = dragBounds(start, pt);
+      if (rect.width < 2 || rect.height < 2) return;
+      const bounds = canvasRectToPdfBounds(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        scale,
+        pdfHeight
+      );
       if (annotationMode === 'highlight') {
         onAnnotationAdded({
           id: newAnnotationId(),

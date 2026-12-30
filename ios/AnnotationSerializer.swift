@@ -40,9 +40,9 @@ enum AnnotationSerializer {
     case "ink":
       return createInkAnnotation(model: model, color: color, pageBounds: pageBounds)
     case "highlight":
-      return createMarkupAnnotation(model: model, color: color, subtype: .highlight)
+      return createMarkupAnnotation(model: model, color: color, subtype: .highlight, darkPages: darkPages)
     case "underline":
-      return createMarkupAnnotation(model: model, color: color, subtype: .underline)
+      return createMarkupAnnotation(model: model, color: color, subtype: .underline, darkPages: darkPages)
     case "text", "freeText":
       return createFreeTextAnnotation(model: model, color: color)
     case "stamp":
@@ -257,7 +257,8 @@ enum AnnotationSerializer {
   private static func createMarkupAnnotation(
     model: AnnotationModel,
     color: UIColor,
-    subtype: PDFAnnotationSubtype
+    subtype: PDFAnnotationSubtype,
+    darkPages: Bool
   ) -> PDFAnnotation? {
     guard let bounds = model.bounds else { return nil }
     let annotation: PDFAnnotation = subtype == .underline
@@ -269,7 +270,7 @@ enum AnnotationSerializer {
       annotation.setValue("underline", forAnnotationKey: PDFAnnotationKey(rawValue: "_modelType"))
     }
     let alpha = model.alpha ?? (subtype == .highlight ? 0.5 : 1.0)
-    annotation.color = color.withAlphaComponent(alpha)
+    annotation.color = color.withAlphaComponent(alpha * (darkPages ? color.cgColor.alpha : 1))
 
     let createdAt = model.createdAt ?? Date().timeIntervalSince1970
     tagAsModuleManaged(annotation, id: model.id, createdAt: createdAt, colorHex: model.color)

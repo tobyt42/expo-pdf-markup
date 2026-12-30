@@ -3,10 +3,24 @@
 ## Automated checks
 
 - All 148 Gradle JUnit tests passed. The suite exercises the shared `fixtures/dark-page-colours.json` conversion on Android and verifies the ARGB conversion used by the annotation and marker drawing paths. The original annotation colours and alpha are retained in storage.
-- `DarkPagesViewTest` passed on the emulator. It exercises the native `ContinuousPdfView` in continuous and book mode on an Android emulator. It loads a three-page PDF and an existing black annotation, restores a zoomed position on the second page, switches dark pages on, draws a purple stroke using real `MotionEvent`s, and switches back. It checks the stored page and exact scroll/zoom/position, active tool and annotation results. No extra page or annotation change event is raised. A second view retains its independently configured setting. The Expo prop directly sets the rendering flag and does not invoke document loading. The instrumentation test observes the native page and annotation listeners; it does not subscribe to the JS `onLoadComplete` event.
+- `DarkPagesViewTest` passed on the emulator. It exercises the native `ContinuousPdfView` in continuous and book mode on an Android emulator. It loads a three-page PDF and an existing black annotation, restores a zoomed position on the second page, switches dark pages on, draws a purple stroke using real `MotionEvent`s, and switches back. It checks the stored page and exact scroll/zoom/position, active tool and annotation results. No extra page or annotation change event is raised. A second view retains its independently configured setting. The Expo prop directly sets the rendering flag and does not invoke document loading. The instrumentation test observes the native page and annotation listeners; it does not subscribe to the JS `onLoadComplete` event. Expo’s `ViewEvent` deliveries require a mounted React Native context with a registered module and a callback invoker; the native instrumentation host does not supply these. The module setter delegates only to `pdfView.darkPages`, whose setter invalidates the view. `onLoadComplete` is dispatched inside `loadPdf`, which is not called by either setter.
 - To run on a connected emulator from a prepared Android example, use `./gradlew :tobyt-expo-pdf-markup:connectedDebugAndroidTest -PreactNativeArchitectures=arm64-v8a` in `example/android`. Local offline Gradle could not resolve the UTP result-listener plugin for `connectedDebugAndroidTest`, so the test APK was assembled with `:tobyt-expo-pdf-markup:assembleDebugAndroidTest -PreactNativeArchitectures=arm64-v8a`, installed, and run using `adb shell am instrument -w -e class dev.terhoeven.expopdfmarkup.DarkPagesViewTest dev.terhoeven.expopdfmarkup.test/androidx.test.runner.AndroidJUnitRunner`.
 
 - Kotlin formatting and lint passed. TypeScript QA passed with 522 Jest cases and 137 platform skips using a writable npm cache.
+
+### Review regression checks
+
+The full Gradle JUnit suite passed 149 tests after the translucent-area-markup correction,
+including the alpha combination for stored highlights and live previews. The rebuilt
+`DarkPagesViewTest` instrumentation test passed on API 34. TypeScript QA passed 612 tests.
+
+A complete debug build of the actual Expo example also succeeded and its mounted React Native
+view delivered `PDF loaded: 2 pages` and page-change callbacks on the emulator. However, the
+emulator's existing system ANR dialog remained the focused window and prevented touch input,
+even after dismiss attempts. A temporary actual-app state-switch probe also could not confirm
+the post-load React commits while the dialog was focused. The probe was removed. Direct
+measurement of `onLoadComplete` across the Android prop switch remains unverified; the native
+view/listener instrumentation and the module setter path described above were checked.
 
 ## Emulator evidence, 2026-12-30
 

@@ -30,4 +30,14 @@ class DarkPageColorsTest {
         assertEquals(0x80D5A6F0.toInt(), DarkPageColors.annotationPaint("4A126A80", true))
         assertEquals(0x7FD5A6F0, DarkPageColors.lighten(0x7F4A126A))
     }
+
+    @Test
+    fun darkAreaMarkupCombinesSourceAlphaWithTheToolOpacity() {
+        val color = DarkPageColors.annotationPaint("#4A126A80", true)
+        assertEquals(63, DarkPageColors.markupAlpha(color, 127, true))
+        assertEquals(40, DarkPageColors.markupAlpha(color, 80, true))
+        assertEquals(128, DarkPageColors.markupAlpha(color, 255, true))
+        assertEquals(127, DarkPageColors.markupAlpha(color, 127, false))
+        assertEquals(255, DarkPageColors.markupAlpha(color, 255, false))
+    }
 }

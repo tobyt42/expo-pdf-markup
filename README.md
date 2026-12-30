@@ -134,7 +134,9 @@ markers retain their hue and are lightened where necessary. Highlights remain tr
 and the annotation colours returned to the host app and the PDF file itself stay unchanged.
 The host app controls `backgroundColor` separately and can toggle `darkPages` while reading
 without changing the page, position or zoom. The default is `false`. Dark pages work on Android,
-web and iOS 16 or later. On iOS 15 the document remains light.
+web and iOS 16 or later. On iOS 15 the document remains light. Android uses the system
+`PdfRenderer`, which can omit embedded annotations (observed with embedded ink on Android 14)
+in both light and dark mode.
 
 To show matching swatches in an annotation colour picker, use the exported function:
 

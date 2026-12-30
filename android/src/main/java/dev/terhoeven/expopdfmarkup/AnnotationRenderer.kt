@@ -155,7 +155,11 @@ object AnnotationRenderer {
         val color = DarkPageColors.annotationPaint(annotation.color, darkPages)
         val paint = Paint().apply {
             this.color = color
-            this.alpha = fadedAlpha((alpha * 255).toInt(), opacity)
+            this.alpha =
+                fadedAlpha(
+                    DarkPageColors.markupAlpha(color, (alpha * 255).toInt(), darkPages),
+                    opacity
+                )
             style = Paint.Style.FILL
             isAntiAlias = true
         }
