@@ -1,10 +1,14 @@
+export function isHexColor(color: string): boolean {
+  return /^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(color);
+}
+
 /**
  * The displayed colour of an annotation on a dark page. Accepts CSS hex colours
  * with 3, 4, 6 or 8 digits (alpha last) and returns upper-case full-length hex.
  * Alpha is preserved and other inputs are returned unchanged.
  */
 export function darkPageAnnotationColor(color: string): string {
-  if (!/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) return color;
+  if (!isHexColor(color)) return color;
   let hex = color.slice(1);
   if (hex.length < 5) hex = [...hex].map((digit) => digit.repeat(2)).join('');
   const rgb = [0, 2, 4].map((start) => parseInt(hex.slice(start, start + 2), 16));

@@ -1,10 +1,10 @@
-import { darkPageAnnotationColor } from '../darkPageAnnotationColor';
+import { darkPageAnnotationColor, isHexColor } from '../darkPageAnnotationColor';
 
 export const DARK_PAGE_BACKGROUND = '#181818';
 
 /** Resolve browser CSS colours for rendering, including names and functional notation. */
 export function darkPageCssColor(color: string): string {
-  if (/^#(?:[\da-f]{3}|[\da-f]{4}|[\da-f]{6}|[\da-f]{8})$/i.test(color)) {
+  if (isHexColor(color)) {
     return darkPageAnnotationColor(color);
   }
   if (typeof document === 'undefined') return color;

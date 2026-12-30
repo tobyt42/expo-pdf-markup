@@ -15,6 +15,34 @@ final class DarkPagesTests: XCTestCase {
     }
   }
 
+  @MainActor func testTranslucentAreaMarkupPreservesSourceAlphaInDarkPages() throws {
+    let harness = try InkRenderHarness(document: InkRenderHarness.blankDocument())
+    defer { harness.tearDown() }
+    let view = harness.view
+    view.setDarkPages(true)
+    _ = try harness.render(zoom: 1.5, centeredOn: CGPoint(x: 300, y: 400))
+    view.annotationColor = "#4A126A80"
+    view.setAnnotationMode("highlight")
+    let overlay = try XCTUnwrap(view.markupOverlayView)
+    try overlay.onBegan?(harness.displayPoint(of: CGPoint(x: 240, y: 380)))
+    try overlay.onMoved?(harness.displayPoint(of: CGPoint(x: 360, y: 420)))
+    let preview = try snapshot(view)
+    try assertPixel(pixel(preview, harness: harness, at: CGPoint(x: 300, y: 400)), expected: SIMD3(71, 60, 78))
+    overlay.onEnded?()
+    let finished = try snapshot(view)
+    try assertPixel(pixel(finished, harness: harness, at: CGPoint(x: 300, y: 400)), expected: SIMD3(71, 60, 78))
+    let model = try XCTUnwrap(AnnotationSerializer.deserialize(from: view.serializeCurrentAnnotations())?.annotations.first)
+    XCTAssertEqual(model.color, "#4A126A80")
+    XCTAssertEqual(model.alpha, 0.5)
+
+    let underline = AnnotationModel(id: "underline", type: "underline", page: 0, color: "#4A126A80",
+                                    bounds: AnnotationBounds(x: 240, y: 450, width: 120, height: 20))
+    view.loadReadOnlyAnnotations(from: json([underline]))
+    view.setReadOnlyAnnotationsOpacity(0.5)
+    let layered = try snapshot(view)
+    try assertPixel(pixel(layered, harness: harness, at: CGPoint(x: 300, y: 450)), expected: SIMD3(71, 60, 78))
+  }
+
   @MainActor func testSwitchPreservesViewAndDrawsPaperContentAndEmbeddedInk() throws {
     let size = CGSize(width: 600, height: 800)
     let data = UIGraphicsPDFRenderer(bounds: CGRect(origin: .zero, size: size)).pdfData { context in

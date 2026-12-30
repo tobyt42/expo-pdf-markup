@@ -430,32 +430,15 @@ final class InkPageOverlayView: UIView {
     }
     if darkPages {
       darkPainter.pageToOverlay = painter.pageToOverlay
-      updateDarkTiles(wanted: tileKeys(in: visible, side: side), scale: scale, side: side)
+      darkTiles = reconcileTiles(darkTiles, wanted: tileKeys(in: visible, side: side),
+                                 scale: scale, side: side, delegate: darkPainter, opaque: true)
     }
     var wanted = Set<InkTileKey>()
     for paintedBounds in painter.paintedBounds {
       let area = painter.overlayRect(ofPageRect: paintedBounds).intersection(visible)
       wanted.formUnion(tileKeys(in: area, side: side))
     }
-    for (key, tile) in tiles where !wanted.contains(key) {
-      tile.removeFromSuperlayer()
-      tiles[key] = nil
-    }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    for key in wanted where tiles[key] == nil {
-      let tile = CALayer()
-      tile.delegate = painter
-      tile.contentsScale = scale
-      tile.isOpaque = false
-      tile.needsDisplayOnBoundsChange = false
-      tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
-        .intersection(bounds)
-      layer.addSublayer(tile)
-      tile.setNeedsDisplay()
-      tiles[key] = tile
-    }
-    CATransaction.commit()
+    tiles = reconcileTiles(tiles, wanted: wanted, scale: scale, side: side, delegate: painter, opaque: false)
   }
 
   private func tileKeys(in area: CGRect, side: CGFloat) -> Set<InkTileKey> {
@@ -469,27 +452,31 @@ final class InkPageOverlayView: UIView {
     return keys
   }
 
-  /// Paper tiles are independently cached, so a mark edit doesn't rerender the PDF.
-  private func updateDarkTiles(wanted: Set<InkTileKey>, scale: CGFloat, side: CGFloat) {
-    for (key, tile) in darkTiles where !wanted.contains(key) {
+  /// Reconcile each cache independently so annotation edits don't rerender paper tiles.
+  private func reconcileTiles(_ existing: [InkTileKey: CALayer], wanted: Set<InkTileKey>, scale: CGFloat,
+                              side: CGFloat, delegate: CALayerDelegate, opaque: Bool) -> [InkTileKey: CALayer] {
+    var result = existing
+    for (key, tile) in existing where !wanted.contains(key) {
       tile.removeFromSuperlayer()
-      darkTiles[key] = nil
+      result[key] = nil
     }
     CATransaction.begin()
     CATransaction.setDisableActions(true)
-    for key in wanted where darkTiles[key] == nil {
+    for key in wanted where result[key] == nil {
       let tile = CALayer()
-      tile.delegate = darkPainter
+      tile.delegate = delegate
       tile.contentsScale = scale
-      tile.isOpaque = true
+      tile.isOpaque = opaque
+      tile.needsDisplayOnBoundsChange = false
       tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
         .intersection(bounds)
-      tile.zPosition = -1
+      tile.zPosition = opaque ? -1 : 0
       layer.addSublayer(tile)
       tile.setNeedsDisplay()
-      darkTiles[key] = tile
+      result[key] = tile
     }
     CATransaction.commit()
+    return result
   }
 
   @objc private func inkPageDidChange(_ notification: Notification) {

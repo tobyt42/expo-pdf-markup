@@ -27,6 +27,10 @@ internal object DarkPageColors {
         return lighten(AnnotationSerializer.colorFromHex(expanded))
     }
 
+    /** Dark marks retain the colour's alpha as well as the tool and layer opacity. */
+    fun markupAlpha(color: Int, alpha: Int, darkPages: Boolean): Int =
+        if (darkPages) (color ushr 24) * alpha / 255 else alpha
+
     /** The packed Android colour has already been parsed, including named and CSS colours. */
     fun lighten(color: Int): Int {
         val red = (color ushr 16) and 255

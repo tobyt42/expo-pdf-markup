@@ -2239,6 +2239,34 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
       }
     );
 
+    it('combines dark markup colour alpha with annotation and layer opacity', async () => {
+      const color = '#4A126A80';
+      const onAnnotationsChanged = jest.fn();
+      await render({
+        darkPages: true,
+        annotationMode: 'underline',
+        annotationColor: color,
+        annotations: setJson({ ...editable, color, alpha: 0.5 }),
+        readOnlyAnnotations: setJson({ ...editable, color, alpha: 0.5 }),
+        readOnlyAnnotationsOpacity: 0.5,
+        onAnnotationsChanged,
+      });
+      // Canvas multiplies the eight-digit CSS colour's source alpha by globalAlpha.
+      expect(pagePaints()).toEqual([
+        { kind: 'fillRect', color: '#D5A6F080', alpha: 0.25 },
+        { kind: 'fillRect', color: '#D5A6F080', alpha: 0.5 },
+      ]);
+      const canvas = editableCanvas();
+      pointer('pointerdown', 20, 40, canvas);
+      pointer('pointermove', 40, 60, canvas);
+      expect(pagePaints()).toContainEqual({ kind: 'strokeRect', color: '#D5A6F080', alpha: 1 });
+      pointer('pointerup', 40, 60, canvas);
+      expect(emitted(onAnnotationsChanged)).toContainEqual(
+        expect.objectContaining({ type: 'underline', color })
+      );
+      expect(pagePaints()).toContainEqual({ kind: 'stroke', color: '#D5A6F080', alpha: 1 });
+    });
+
     it.each(['continuous', 'book'] as const)(
       'draws read-only ink beneath editable markup with the same id in %s mode',
       async (displayMode) => {
