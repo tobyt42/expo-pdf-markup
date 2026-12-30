@@ -19,7 +19,7 @@ extension ExpoPdfMarkupView {
     shape.fillColor = nil
     shape.lineCap = .round
     shape.lineJoin = .round
-    shape.strokeColor = (AnnotationSerializer.colorFromHex(annotationColor) ?? .red).cgColor
+    shape.strokeColor = displayAnnotationColor.cgColor
     shape.lineWidth = annotationLineWidth
     shape.frame = bounds
     layer.addSublayer(shape)

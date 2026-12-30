@@ -67,19 +67,26 @@ extension ExpoPdfMarkupView {
     let native = area.applying(coordinates.visibleToNative)
     let display = convert(pdfView.convert(native, from: page), from: pdfView)
     let path = UIBezierPath()
-    let color = AnnotationSerializer.colorFromHex(annotationColor) ?? .red
     if currentMode == "highlight" {
       path.append(UIBezierPath(rect: display))
-      markupPreviewLayer?.fillColor = color.withAlphaComponent(0.5).cgColor
-      markupPreviewLayer?.strokeColor = nil
     } else {
       path.move(to: CGPoint(x: display.minX, y: display.maxY))
       path.addLine(to: CGPoint(x: display.maxX, y: display.maxY))
-      markupPreviewLayer?.fillColor = nil
-      markupPreviewLayer?.strokeColor = color.cgColor
       markupPreviewLayer?.lineWidth = AreaUnderlinePDFAnnotation.strokeWidth * pdfView.scaleFactor
     }
     markupPreviewLayer?.path = path.cgPath
+    refreshAreaMarkupPreviewColor()
+  }
+
+  func refreshAreaMarkupPreviewColor() {
+    let color = displayAnnotationColor
+    if currentMode == "highlight" {
+      markupPreviewLayer?.fillColor = color.withAlphaComponent(0.5).cgColor
+      markupPreviewLayer?.strokeColor = nil
+    } else {
+      markupPreviewLayer?.fillColor = nil
+      markupPreviewLayer?.strokeColor = color.cgColor
+    }
   }
 
   private var areaMarkupBounds: CGRect? {

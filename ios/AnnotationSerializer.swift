@@ -21,7 +21,7 @@ enum AnnotationSerializer {
   // MARK: - PDFAnnotation ↔ AnnotationModel
 
   static func toPDFAnnotation(_ model: AnnotationModel, pageBounds: CGRect? = nil,
-                              pageRotation: Int = 0) -> PDFAnnotation? {
+                              pageRotation: Int = 0, darkPages: Bool = false) -> PDFAnnotation? {
     let coordinates = AnnotationCoordinates(bounds: pageBounds ?? .zero, rotation: pageRotation)
     var visibleModel = model
     if model.type == "text" || model.type == "freeText", let bounds = model.bounds {
@@ -34,7 +34,7 @@ enum AnnotationSerializer {
       ))
     }
     let model = coordinates.transform(visibleModel, using: coordinates.visibleToNative)
-    let color = colorFromHex(model.color) ?? .red
+    let color = darkPages ? DarkPageColor.annotationColor(model.color) : colorFromHex(model.color) ?? .red
 
     switch model.type {
     case "ink":
@@ -46,7 +46,11 @@ enum AnnotationSerializer {
     case "text", "freeText":
       return createFreeTextAnnotation(model: model, color: color)
     case "stamp":
-      return createStampAnnotation(model: model)
+      let stamp = createStampAnnotation(model: model)
+      if darkPages {
+        stamp?.setValue(DarkPageColor.renderHex(model.color), forAnnotationKey: PDFAnnotationKey(rawValue: "_color"))
+      }
+      return stamp
     default:
       return nil
     }
