@@ -29,9 +29,14 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   /// emitting can change it.
   private(set) var currentAnnotationsJSON: String?
   private(set) var currentMode: String = "none"
+  private(set) var darkPages = false
+  var displayAnnotationColor: UIColor {
+    darkPages ? DarkPageColor.annotationColor(annotationColor) : AnnotationSerializer.colorFromHex(annotationColor) ?? .red
+  }
+
   var annotationColor: String = "#FF0000" {
     didSet {
-      inkShapeLayer?.strokeColor = (AnnotationSerializer.colorFromHex(annotationColor) ?? .red).cgColor
+      inkShapeLayer?.strokeColor = displayAnnotationColor.cgColor
     }
   }
 
@@ -181,6 +186,15 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
 
   // MARK: - Props
 
+  func setDarkPages(_ enabled: Bool) {
+    guard #available(iOS 16.0, *), darkPages != enabled else { return }
+    darkPages = enabled
+    (inkOverlayProvider as? InkOverlayProvider)?.setDarkPages(enabled)
+    inkShapeLayer?.strokeColor = displayAnnotationColor.cgColor
+    refreshAreaMarkupPreviewColor()
+    markerLayer?.refresh()
+  }
+
   func setBackgroundColor(_ color: UIColor?) {
     pdfView.backgroundColor = color ?? UIColor(white: 0.92, alpha: 1)
   }
@@ -279,7 +293,7 @@ class ExpoPdfMarkupView: ExpoView, UIGestureRecognizerDelegate {
   }
 
   func refreshReadOnlyOverlayPreviews() {
-    if !readOnlyLayer.annotationsByPage.isEmpty { refreshInkOverlays() }
+    if darkPages || !readOnlyLayer.annotationsByPage.isEmpty { refreshInkOverlays() }
   }
 
   private func refreshReadOnlyAnnotations() {

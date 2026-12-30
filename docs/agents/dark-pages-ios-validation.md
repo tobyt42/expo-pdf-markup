@@ -1,0 +1,52 @@
+# Dark pages on iOS (#209)
+
+## Simulator validation
+
+On 2026-12-30, the iPhone 17 Pro Max simulator (iOS 27.0, Xcode 27.2) passed all six
+`DarkPagesTests` XCTest cases through `ExpoPdfMarkupView`. The tests use
+`InkRenderHarness` to measure rendered pixels at device resolution, including page
+content, the page background, ink, text and free text, underline, stamp, unchanged
+colour emoji, rectangular highlights, outlined and labelled markers, and the
+foreground colour of a filled marker.
+
+| View scenario | Observed result |
+| --- | --- |
+| Continuous at 2× fitted zoom | White paper becomes `#181818`, black vector content and embedded black ink become `#E7E7E7` within five RGB channel values |
+| Switch while Ink is active | Exact scroll offset, current page, relative zoom and tool retained, no load/page/annotation events, source PDF bytes unchanged |
+| Existing black and dark purple ink | `#EDEDED` and `#D5A6F0` within five RGB channel values |
+| Read-only light ink | `#A9CDEF` retained within five RGB channel values |
+| Yellow highlight on the PDF | Rectangular corners with or without read-only marks, at least 3:1 contrast between highlighted paper and content |
+| Ink input preview and commit | Lightened pixels, emitted annotation set carries the original colours |
+| 90° rotated and cropped image-only page in Book | Correct paper/content shades, outlined and labelled marker backgrounds use paper colour, filled marker text is black, position and events retained on switch |
+| Two views | Dark and light paper displayed simultaneously |
+| Shared colour fixture | All cases matched the exact uppercase hex conversion, including shorthand, alpha, threshold and half-up rounding |
+
+XCTest records device screenshots as attachments named **Dark page, embedded ink, 2x zoom**,
+**Dark annotations and rectangular highlight**, **Dark read-only and editable annotations**,
+**Dark text, underline, stamp, read-only text and unchanged emoji**, and
+**Dark 90-degree cropped image-only page in book mode, markers**. The iOS validation
+workflow uploads the XCTest result bundle.
+
+The full iOS 27.0 run completed 190 tests. It reproduced the four known iOS 27
+page-press zoom assertions documented in [marker validation](marker-validation.md)
+and one existing marker rendering test's harness zoom assertion. All six dark-page
+cases passed. The full iOS 26.4 run was started to check the existing suite.
+
+TypeScript QA passed with 611 Jest tests in 42 suites, following the integration of
+the web implementation and shared fixture. SwiftLint reported warnings and no
+serious violations.
+
+## Implementation
+
+On iOS 16 and later, the existing PDF page overlay renders the PDF's content and
+embedded annotation appearances into independent opaque tiles before recolouring.
+Only visible tiles are retained, at the same screen-resolution scale as the existing
+ink tiles. Annotation editing invalidates the annotation tiles separately. PDFKit's
+original document, page, scroll view and gesture recognizers stay installed when the
+prop changes. The iOS 15 setter returns before applying the mode because page overlays
+are unavailable there.
+
+## Maintainer checks outstanding
+
+- Physical iPhone and iPad devices, including touch and Pencil, navigating and zooming.
+- A real scan on grey or yellowed paper.

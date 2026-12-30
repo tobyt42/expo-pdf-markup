@@ -9,11 +9,13 @@ struct MarkerAppearance: Equatable {
   let labelBounds: CGRect?
   let fontSize: CGFloat
   let pulse: CGFloat
+  let darkPages: Bool
 
-  @MainActor init(marker: MarkerModel, pageBounds: CGRect, center: CGPoint, scale: CGFloat, pulse: CGFloat) {
+  @MainActor init(marker: MarkerModel, pageBounds: CGRect, center: CGPoint, scale: CGFloat, pulse: CGFloat, darkPages: Bool = false) {
     self.marker = marker
     self.pageBounds = pageBounds
     self.pulse = pulse
+    self.darkPages = darkPages
     let size = marker.diameter * scale
     circle = CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size)
     fontSize = size * 0.45
@@ -61,12 +63,14 @@ struct MarkerAppearance: Equatable {
     defer { context.restoreGState() }
     context.clip(to: pageBounds)
     context.setAlpha(marker.alpha)
-    let color = (try? UIColor.convert(from: marker.color.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)))
+    let originalColor = (try? UIColor.convert(from: marker.color.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)))
       ?? .black
+    let color = darkPages ? DarkPageColor.lighten(originalColor) : originalColor
+    let paper = darkPages ? DarkPageColor.paper : .white
     let outlined = marker.variant == "outlined"
     let strokeWidth = circle.width * 0.08
     let shape = UIBezierPath(ovalIn: circle.insetBy(dx: strokeWidth / 2, dy: strokeWidth / 2))
-    (outlined ? UIColor.white : color).setFill()
+    (outlined ? paper : color).setFill()
     shape.fill()
     if outlined {
       color.setStroke()
@@ -138,7 +142,7 @@ struct MarkerAppearance: Equatable {
 
   @MainActor private func drawLabel(color: UIColor) {
     guard let label = marker.label, let labelBounds else { return }
-    UIColor.white.setFill()
+    (darkPages ? DarkPageColor.paper : UIColor.white).setFill()
     UIBezierPath(roundedRect: labelBounds, cornerRadius: fontSize * 0.25).fill()
     let paragraph = NSMutableParagraphStyle()
     paragraph.lineBreakMode = .byTruncatingTail
