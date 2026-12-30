@@ -148,25 +148,30 @@ final class InkPageOverlayView: UIView {
 
   private weak var page: PDFPage?
   private let readOnlyLayer: ReadOnlyAnnotationLayer
+  private var darkPages: Bool
+  private let darkPainter = DarkPagePainter()
+  private let darkTiles = InkTileCache()
   private var hiddenEditableAnnotations: [PDFAnnotation] = []
   private var registeredPage: ObjectIdentifier?
   private var reloadScheduled = false
   private let painter = InkTilePainter()
   /// The strokes `painter` draws, by annotation, to redraw only the tiles a change touches.
   private var strokesByAnnotation: [ObjectIdentifier: InkStroke] = [:]
-  private var tiles: [InkTileKey: CALayer] = [:]
+  private let tiles = InkTileCache()
   private var tileScale: CGFloat = 0
   private var observations: [NSKeyValueObservation] = []
   private weak var observedPDFView: PDFView?
 
   /// The tile layers currently on the page, for tests and diagnostics.
   var tileLayers: [CALayer] {
-    Array(tiles.values)
+    Array(tiles.layers.values)
   }
 
-  init(page: PDFPage, readOnlyLayer: ReadOnlyAnnotationLayer) {
+  init(page: PDFPage, readOnlyLayer: ReadOnlyAnnotationLayer, darkPages: Bool = false) {
     self.page = page
     self.readOnlyLayer = readOnlyLayer
+    self.darkPages = darkPages
+    darkPainter.page = page
     super.init(frame: .zero)
     isOpaque = false
     backgroundColor = .clear
@@ -205,13 +210,25 @@ final class InkPageOverlayView: UIView {
     restoreEditableAnnotations()
   }
 
+  func setDarkPages(_ enabled: Bool) {
+    guard darkPages != enabled else { return }
+    darkPages = enabled
+    if !enabled { removeDarkTiles() }
+    reload()
+  }
+
   /// Re-reads the page's ink and redraws the tiles where it changed. Call on the main thread
   /// after ink changes outside of `addAnnotation` / `removeAnnotation`.
   func reload() {
     var strokes: [InkStroke] = []
     var byAnnotation: [ObjectIdentifier: InkStroke] = [:]
     for annotation in page?.annotations ?? [] {
-      guard let ink = annotation as? InkPDFAnnotation, let stroke = ink.pageStrokes() else { continue }
+      guard let ink = annotation as? InkPDFAnnotation, var stroke = ink.pageStrokes() else { continue }
+      if darkPages {
+        let original = ink.value(forAnnotationKey: PDFAnnotationKey(rawValue: "_color")) as? String
+        let color = original.map(DarkPageColor.annotationColor) ?? DarkPageColor.lighten(UIColor(cgColor: stroke.color))
+        stroke = InkStroke(path: stroke.path, color: color.cgColor, lineWidth: stroke.lineWidth)
+      }
       strokes.append(stroke)
       byAnnotation[ObjectIdentifier(ink)] = stroke
     }
@@ -229,7 +246,7 @@ final class InkPageOverlayView: UIView {
     if reloadAnnotationContent() {
       // The layer contents (including opacity) changed. Repaint existing tiles;
       // updateTiles creates/removes tiles only where the new geometry needs them.
-      tiles.values.forEach { $0.setNeedsDisplay() }
+      tiles.layers.values.forEach { $0.setNeedsDisplay() }
     }
 
     let pageBox = page?.bounds(for: .cropBox) ?? .zero
@@ -239,21 +256,21 @@ final class InkPageOverlayView: UIView {
       removeAllTiles()
     } else if !changed.isNull {
       let dirty = painter.overlayRect(ofPageRect: changed)
-      for tile in tiles.values where tile.frame.intersects(dirty) {
+      for tile in tiles.layers.values where tile.frame.intersects(dirty) {
         tile.setNeedsDisplay()
       }
     }
     updateTiles()
   }
 
-  /// Draw other types along with ink only on pages that have read-only annotations.
+  /// Draw other types along with ink on dark pages and pages that have read-only annotations.
   /// This puts the entire editable set above read-only ink without relying on PDFKit's
   /// internal annotation layer hierarchy.
   private func reloadAnnotationContent() -> Bool {
     guard let page, let document = page.document else { return false }
     let pageIndex = document.index(for: page)
     let readOnly = readOnlyLayer.annotationsByPage[pageIndex] ?? []
-    guard registeredPage != nil, !readOnly.isEmpty, readOnlyLayer.opacity > 0 else {
+    guard registeredPage != nil, darkPages || (!readOnly.isEmpty && readOnlyLayer.opacity > 0) else {
       let hadContent = painter.annotationContent != nil
       painter.annotationContent = nil
       restoreEditableAnnotations()
@@ -267,9 +284,15 @@ final class InkPageOverlayView: UIView {
     }
     let editableAnnotations = editable.map(\.0)
     let models = editable.map(\.1)
+    if models.isEmpty, readOnly.isEmpty || readOnlyLayer.opacity == 0 {
+      let hadContent = painter.annotationContent != nil
+      painter.annotationContent = nil
+      restoreEditableAnnotations()
+      return hadContent
+    }
     let coordinates = AnnotationCoordinates(page: page)
     if let current = painter.annotationContent,
-       current.readOnly == readOnly, current.editable == models,
+       current.readOnly == readOnly, current.editable == models, current.darkPages == darkPages,
        current.coordinates.nativeToVisible == coordinates.nativeToVisible,
        current.coordinates.visibleBounds == coordinates.visibleBounds {
       hideEditableAnnotations(editableAnnotations)
@@ -279,7 +302,7 @@ final class InkPageOverlayView: UIView {
     }
 
     painter.annotationContent = AnnotationOverlayContent(coordinates: coordinates, readOnly: readOnly,
-                                                         editable: models, opacity: readOnlyLayer.opacity)
+                                                         editable: models, opacity: readOnlyLayer.opacity, darkPages: darkPages)
     if painter.annotationContent != nil {
       hideEditableAnnotations(editableAnnotations)
     } else {
@@ -362,8 +385,12 @@ final class InkPageOverlayView: UIView {
   }
 
   private func removeAllTiles() {
-    tiles.values.forEach { $0.removeFromSuperlayer() }
     tiles.removeAll()
+    removeDarkTiles()
+  }
+
+  private func removeDarkTiles() {
+    darkTiles.removeAll()
   }
 
   /// Keeps tiles over the on-screen part of the page that has ink, at the current zoom.
@@ -376,7 +403,7 @@ final class InkPageOverlayView: UIView {
   /// plus a row of tiles for each further page on screen: for example about 32 MiB for a
   /// 402 x 874 pt view on a 3x screen. Tiles without ink aren't created.
   func updateTiles() {
-    guard let window, !isHidden, bounds.width > 0, bounds.height > 0, painter.hasContent else {
+    guard let window, !isHidden, bounds.width > 0, bounds.height > 0, darkPages || painter.hasContent else {
       removeAllTiles()
       return
     }
@@ -399,35 +426,32 @@ final class InkPageOverlayView: UIView {
       removeAllTiles()
       return
     }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
+    if darkPages {
+      darkPainter.pageToOverlay = painter.pageToOverlay
+      darkTiles.reconcile(wanted: tileKeys(in: visible, side: side), scale: scale, side: side,
+                          delegate: darkPainter, opaque: true, parent: layer, bounds: bounds)
+    }
     var wanted = Set<InkTileKey>()
     for paintedBounds in painter.paintedBounds {
       let area = painter.overlayRect(ofPageRect: paintedBounds).intersection(visible)
-      guard !area.isNull, !area.isEmpty else { continue }
-      for row in Int(floor(area.minY / side)) ... Int(floor((area.maxY - 0.001) / side)) {
-        for column in Int(floor(area.minX / side)) ... Int(floor((area.maxX - 0.001) / side)) {
-          wanted.insert(InkTileKey(column: column, row: row))
-        }
+      wanted.formUnion(tileKeys(in: area, side: side))
+    }
+    tiles.reconcile(wanted: wanted, scale: scale, side: side, delegate: painter, opaque: false,
+                    parent: layer, bounds: bounds)
+  }
+
+  private func tileKeys(in area: CGRect, side: CGFloat) -> Set<InkTileKey> {
+    guard !area.isNull, !area.isEmpty else { return [] }
+    var keys = Set<InkTileKey>()
+    for row in Int(floor(area.minY / side)) ... Int(floor((area.maxY - 0.001) / side)) {
+      for column in Int(floor(area.minX / side)) ... Int(floor((area.maxX - 0.001) / side)) {
+        keys.insert(InkTileKey(column: column, row: row))
       }
     }
-    for (key, tile) in tiles where !wanted.contains(key) {
-      tile.removeFromSuperlayer()
-      tiles[key] = nil
-    }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    for key in wanted where tiles[key] == nil {
-      let tile = CALayer()
-      tile.delegate = painter
-      tile.contentsScale = scale
-      tile.isOpaque = false
-      tile.needsDisplayOnBoundsChange = false
-      tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
-        .intersection(bounds)
-      layer.addSublayer(tile)
-      tile.setNeedsDisplay()
-      tiles[key] = tile
-    }
-    CATransaction.commit()
+    return keys
   }
 
   @objc private func inkPageDidChange(_ notification: Notification) {
@@ -448,6 +472,40 @@ final class InkPageOverlayView: UIView {
 private struct InkTileKey: Hashable {
   let column: Int
   let row: Int
+}
+
+/// Independent ownership of paper and annotation tiles. Core Animation can synchronously
+/// re-enter viewport/layout updates, so the cache must track a tile before it is attached
+/// or removed and before the enclosing transaction commits.
+private final class InkTileCache {
+  private(set) var layers: [InkTileKey: CALayer] = [:]
+
+  func removeAll() {
+    let removed = layers.values
+    layers.removeAll()
+    removed.forEach { $0.removeFromSuperlayer() }
+  }
+
+  func reconcile(wanted: Set<InkTileKey>, scale: CGFloat, side: CGFloat, delegate: CALayerDelegate,
+                 opaque: Bool, parent: CALayer, bounds: CGRect) {
+    for (key, tile) in layers where !wanted.contains(key) {
+      layers[key] = nil
+      tile.removeFromSuperlayer()
+    }
+    for key in wanted where layers[key] == nil {
+      let tile = CALayer()
+      tile.delegate = delegate
+      tile.contentsScale = scale
+      tile.isOpaque = opaque
+      tile.needsDisplayOnBoundsChange = false
+      tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
+        .intersection(bounds)
+      tile.zPosition = opaque ? -1 : 0
+      layers[key] = tile
+      parent.addSublayer(tile)
+      tile.setNeedsDisplay()
+    }
+  }
 }
 
 /// Draws the overlay's strokes into whichever tile Core Animation displays. Tiles are plain
@@ -473,7 +531,7 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
 
   /// Native page coordinates (y-up within the crop box) to the overlay's (y-down from the
   /// crop box's top-left corner).
-  private var pageToOverlay: CGAffineTransform {
+  var pageToOverlay: CGAffineTransform {
     guard pageBox.width > 0, pageBox.height > 0 else { return .identity }
     return CGAffineTransform(scaleX: overlaySize.width / pageBox.width, y: -overlaySize.height / pageBox.height)
       .translatedBy(x: -pageBox.minX, y: -pageBox.maxY)
@@ -506,13 +564,14 @@ private final class InkTilePainter: NSObject, CALayerDelegate {
 final class InkOverlayProvider: NSObject, PDFPageOverlayViewProvider {
   private let overlays = NSHashTable<InkPageOverlayView>.weakObjects()
   private let readOnlyLayer: ReadOnlyAnnotationLayer
+  private var darkPages = false
 
   init(readOnlyLayer: ReadOnlyAnnotationLayer) {
     self.readOnlyLayer = readOnlyLayer
   }
 
   func pdfView(_: PDFView, overlayViewFor page: PDFPage) -> UIView? {
-    let overlay = InkPageOverlayView(page: page, readOnlyLayer: readOnlyLayer)
+    let overlay = InkPageOverlayView(page: page, readOnlyLayer: readOnlyLayer, darkPages: darkPages)
     overlays.add(overlay)
     return overlay
   }
@@ -521,6 +580,7 @@ final class InkOverlayProvider: NSObject, PDFPageOverlayViewProvider {
     guard let overlay = overlayView as? InkPageOverlayView else { return }
     overlays.add(overlay)
     overlay.activate()
+    overlay.setDarkPages(darkPages)
     overlay.reload()
   }
 
@@ -528,6 +588,11 @@ final class InkOverlayProvider: NSObject, PDFPageOverlayViewProvider {
     guard let overlay = overlayView as? InkPageOverlayView else { return }
     overlay.deactivate()
     overlays.remove(overlay)
+  }
+
+  func setDarkPages(_ enabled: Bool) {
+    darkPages = enabled
+    overlays.allObjects.forEach { $0.setDarkPages(enabled) }
   }
 
   func reloadAll() {

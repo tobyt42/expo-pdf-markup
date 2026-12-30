@@ -104,13 +104,15 @@ final class AnnotationOverlayContent {
     let stroke: InkStroke?
     let visibleBounds: CGRect
     let isReadOnly: Bool
+    let highlightBounds: CGRect?
 
-    init?(annotation: PDFAnnotation, isReadOnly: Bool) {
+    init?(annotation: PDFAnnotation, isReadOnly: Bool, darkPages: Bool) {
       self.annotation = annotation
       stroke = (annotation as? InkPDFAnnotation)?.pageStrokes()
       if annotation is InkPDFAnnotation, stroke == nil { return nil }
       visibleBounds = stroke?.paintedBounds ?? annotation.bounds.insetBy(dx: -1, dy: -1)
       self.isReadOnly = isReadOnly
+      highlightBounds = darkPages && annotation.type == "Highlight" ? annotation.bounds : nil
     }
 
     func draw(in context: CGContext, opacity: CGFloat) {
@@ -119,6 +121,9 @@ final class AnnotationOverlayContent {
       context.beginTransparencyLayer(auxiliaryInfo: nil)
       if let stroke {
         stroke.draw(in: context)
+      } else if let highlightBounds {
+        context.setFillColor(annotation.color.cgColor)
+        context.fill(highlightBounds)
       } else {
         annotation.draw(with: .cropBox, in: context)
       }
@@ -131,11 +136,12 @@ final class AnnotationOverlayContent {
   let readOnly: [AnnotationModel]
   let editable: [AnnotationModel]
   var opacity: CGFloat
+  let darkPages: Bool
   private let scratchDocument: PDFDocument
   private let marks: [Mark]
 
   init?(coordinates: AnnotationCoordinates, readOnly: [AnnotationModel], editable: [AnnotationModel],
-        opacity: CGFloat) {
+        opacity: CGFloat, darkPages: Bool = false) {
     let bounds = coordinates.visibleBounds
     guard !bounds.isEmpty else { return nil }
     let blank = UIGraphicsPDFRenderer(bounds: bounds).pdfData { $0.beginPage() }
@@ -145,6 +151,7 @@ final class AnnotationOverlayContent {
     self.readOnly = readOnly
     self.editable = editable
     self.opacity = opacity
+    self.darkPages = darkPages
     scratchDocument = document
 
     // Ink is above the other annotation types within each layer, like the editable
@@ -152,9 +159,10 @@ final class AnnotationOverlayContent {
     let orderedReadOnly = readOnly.filter { $0.type != "ink" } + readOnly.filter { $0.type == "ink" }
     let ordered = orderedReadOnly.map { ($0, true) } + editable.map { ($0, false) }
     marks = ordered.compactMap { model, isReadOnly in
-      guard let annotation = AnnotationSerializer.toPDFAnnotation(model, pageBounds: bounds) else { return nil }
+      guard let annotation = AnnotationSerializer.toPDFAnnotation(model, pageBounds: bounds, darkPages: darkPages)
+      else { return nil }
       page.addAnnotation(annotation)
-      return Mark(annotation: annotation, isReadOnly: isReadOnly)
+      return Mark(annotation: annotation, isReadOnly: isReadOnly, darkPages: darkPages)
     }
   }
 

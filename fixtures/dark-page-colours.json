@@ -1,0 +1,86 @@
+[
+  {
+    "input": "#000000",
+    "expected": "#EDEDED"
+  },
+  {
+    "input": "#FF0000",
+    "expected": "#FF4F4F"
+  },
+  {
+    "input": "#0000FF",
+    "expected": "#4F4FFF"
+  },
+  {
+    "input": "#FFFF00",
+    "expected": "#FFFF4F"
+  },
+  {
+    "input": "#00CC00",
+    "expected": "#6BFF6B"
+  },
+  {
+    "input": "#4A126A",
+    "expected": "#D5A6F0"
+  },
+  {
+    "input": "#A9CDEF",
+    "expected": "#A9CDEF"
+  },
+  {
+    "input": "#4A126A80",
+    "expected": "#D5A6F080"
+  },
+  {
+    "input": "#3333FF",
+    "expected": "#3333FF"
+  },
+  {
+    "input": "#abc",
+    "expected": "#AABBCC"
+  },
+  {
+    "input": "#1234",
+    "expected": "#C8DAED44"
+  },
+  {
+    "input": "#fff",
+    "expected": "#FFFFFF"
+  },
+  {
+    "input": "#0000",
+    "expected": "#EDEDED00"
+  },
+  {
+    "input": "#ffffff",
+    "expected": "#FFFFFF"
+  },
+  {
+    "input": "#808080",
+    "expected": "#A7A7A7"
+  },
+  {
+    "input": "#010101",
+    "expected": "#EDEDED"
+  },
+  {
+    "input": "#000306",
+    "expected": "#D8ECFF"
+  },
+  {
+    "input": "#ABCDEF00",
+    "expected": "#ABCDEF00"
+  },
+  {
+    "input": "red",
+    "expected": "red"
+  },
+  {
+    "input": "#xyz",
+    "expected": "#xyz"
+  },
+  {
+    "input": "123456",
+    "expected": "123456"
+  }
+]

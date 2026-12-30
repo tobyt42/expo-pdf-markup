@@ -144,7 +144,7 @@ enum MarkerTouchChange: Equatable {
         UIAccessibility.isReduceMotionEnabled ? CGFloat(0.65) : CGFloat(0.15 + 0.85 * abs(sin((now - start) * .pi * 2)))
       } ?? 0
       return MarkerAppearance(marker: marker, pageBounds: pageBounds, center: center,
-                              scale: view.pdfView.scaleFactor, pulse: pulse)
+                              scale: view.pdfView.scaleFactor, pulse: pulse, darkPages: view.darkPages)
     }
   }
 

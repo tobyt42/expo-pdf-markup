@@ -31,6 +31,10 @@ public class ExpoPdfMarkupModule: Module {
         view.setBackgroundColor(color)
       }
 
+      Prop("darkPages") { (view: ExpoPdfMarkupView, enabled: Bool?) in
+        view.setDarkPages(enabled ?? false)
+      }
+
       Prop("annotations") { (view: ExpoPdfMarkupView, json: String?) in
         view.loadAnnotations(from: json)
       }

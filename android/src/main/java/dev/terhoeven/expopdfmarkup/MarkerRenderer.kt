@@ -59,11 +59,13 @@ internal class MarkerRenderer {
         )
     }
 
-    fun draw(canvas: Canvas, placement: MarkerPlacement, pulse: Float?) {
+    fun draw(canvas: Canvas, placement: MarkerPlacement, pulse: Float?, darkPages: Boolean) {
         val marker = placement.marker
         val radius = placement.radius
         if (radius <= 0f || radius.isInfinite()) return
-        val color = markerColor(marker.color)
+        val originalColor = markerColor(marker.color)
+        val color = if (darkPages) DarkPageColors.lighten(originalColor) else originalColor
+        val paper = if (darkPages) DarkPageColors.PAPER else Color.WHITE
         val ink = if (marker.outlined) color else contrastingInk(color)
         val (x, y) = placement.center
         val outline = maxOf(1f, 2f * placement.scale)
@@ -71,7 +73,7 @@ internal class MarkerRenderer {
         if (marker.opacity < 1f) canvas.saveLayerAlpha(null, (marker.opacity * 255).roundToInt())
 
         paint.style = Paint.Style.FILL
-        paint.color = if (marker.outlined) Color.WHITE else color
+        paint.color = if (marker.outlined) paper else color
         canvas.drawCircle(x, y, radius, paint)
         if (marker.outlined) {
             paint.style = Paint.Style.STROKE
@@ -91,7 +93,7 @@ internal class MarkerRenderer {
         val bounds = placement.labelBounds
         if (label != null && bounds != null) {
             labelPaint.textSize = marker.size * placement.scale * 0.42f
-            paint.color = Color.WHITE
+            paint.color = paper
             paint.style = Paint.Style.FILL
             val corner = 2 * placement.scale
             canvas.drawRoundRect(

@@ -44,6 +44,7 @@ import {
 import { computePageMetas } from './web/layout';
 import { clampMarkerPoint, markerHitDistance, parseMarkers } from './web/markers';
 import { MarkerLayer, markerPulseStyles } from './web/MarkerLayer';
+import { darkPageCssColor } from './web/darkPages';
 import type { PageSize, PdfPageMeta } from './web/types';
 
 // Configure pdfjs worker once at module level (consumers can override before mounting)
@@ -97,6 +98,7 @@ type PageViewProps = {
   markerGesture: (pointerId: number) => MarkerGesture | null;
   annotationMode: AnnotationMode;
   annotationColor: string;
+  darkPages: boolean;
   annotationLineWidth: number;
   stampText?: string;
   stampSize: number;
@@ -126,6 +128,15 @@ function annotationFontFamilies(annotations: Annotation[], pageIndex: number): s
   ];
 }
 
+function dragBounds(start: { x: number; y: number }, end: { x: number; y: number }): DOMRect {
+  return new DOMRect(
+    Math.min(start.x, end.x),
+    Math.min(start.y, end.y),
+    Math.abs(start.x - end.x),
+    Math.abs(start.y - end.y)
+  );
+}
+
 function PageView({
   doc,
   pageIndex,
@@ -140,6 +151,7 @@ function PageView({
   markerGesture,
   annotationMode,
   annotationColor,
+  darkPages,
   annotationLineWidth,
   stampText,
   stampSize,
@@ -230,6 +242,7 @@ function PageView({
       ctx.scale(dpr, dpr);
       drawAnnotationsOnCanvas(ctx, readOnlyPageAnnotations, pageIndex, meta, {
         opacity: readOnlyAnnotationsOpacity,
+        darkPages,
       });
     }
     redraw(canvas);
@@ -243,7 +256,7 @@ function PageView({
     return () => {
       cancelled = true;
     };
-  }, [readOnlyPageAnnotations, readOnlyAnnotationsOpacity, pageIndex, meta, dpr]);
+  }, [readOnlyPageAnnotations, readOnlyAnnotationsOpacity, pageIndex, meta, dpr, darkPages]);
 
   // Draw annotations on annotCanvas
   const redrawAnnotations = React.useCallback(
@@ -257,13 +270,17 @@ function PageView({
       ctx.scale(dpr, dpr);
       drawAnnotationsOnCanvas(ctx, annotations, pageIndex, meta, {
         highlightAnnotations: showEditingHighlights,
+        darkPages,
         previewAnnotationId: moveTargetRef.current?.id ?? null,
         previewAnnotation: movePreviewRef.current,
       });
+      const hasPreview = (liveInkPoints && liveInkPoints.length > 1) || dragRect;
+      const previewColor =
+        darkPages && hasPreview ? darkPageCssColor(annotationColor) : annotationColor;
       // Live ink preview
       if (liveInkPoints && liveInkPoints.length > 1) {
         ctx.save();
-        ctx.strokeStyle = annotationColor;
+        ctx.strokeStyle = previewColor;
         ctx.lineWidth = annotationLineWidth * meta.scale;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -280,14 +297,23 @@ function PageView({
       // Live drag rect preview (highlight/underline)
       if (dragRect) {
         ctx.save();
-        ctx.strokeStyle = annotationColor;
+        ctx.strokeStyle = previewColor;
         ctx.lineWidth = 1;
         ctx.setLineDash([4, 4]);
         ctx.strokeRect(dragRect.x, dragRect.y, dragRect.width, dragRect.height);
         ctx.restore();
       }
     },
-    [annotations, pageIndex, meta, dpr, annotationColor, annotationLineWidth, showEditingHighlights]
+    [
+      annotations,
+      pageIndex,
+      meta,
+      dpr,
+      annotationColor,
+      annotationLineWidth,
+      showEditingHighlights,
+      darkPages,
+    ]
   );
 
   React.useEffect(() => {
@@ -295,13 +321,23 @@ function PageView({
     // until explicitly requested via document.fonts.load(). Collect the unique font families
     // used by text annotations on this page and load them before drawing.
     const fontFamilies = annotationFontFamilies(annotations, pageIndex);
-    if (fontFamilies.length > 0 && typeof document !== 'undefined') {
-      Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).finally(() =>
-        redrawAnnotations()
-      );
-    } else {
-      redrawAnnotations();
+    let cancelled = false;
+    function redraw() {
+      if (cancelled) return;
+      const start = dragStartRef.current;
+      const current = dragCurrentRef.current;
+      const dragRect =
+        pointerDownRef.current && start && current ? dragBounds(start, current) : undefined;
+      redrawAnnotations(pointerDownRef.current ? inkPointsRef.current : undefined, dragRect);
     }
+    if (fontFamilies.length > 0 && typeof document !== 'undefined') {
+      Promise.all(fontFamilies.map((f) => document.fonts.load(`16px ${f}`))).then(redraw, redraw);
+    } else {
+      redraw();
+    }
+    return () => {
+      cancelled = true;
+    };
   }, [redrawAnnotations, annotations, pageIndex]);
 
   function getCanvasPoint(e: React.PointerEvent<HTMLDivElement>): AnnotationPoint {
@@ -379,11 +415,7 @@ function PageView({
     } else if (annotationMode === 'highlight' || annotationMode === 'underline') {
       dragCurrentRef.current = pt;
       const start = dragStartRef.current!;
-      const minX = Math.min(start.x, pt.x);
-      const minY = Math.min(start.y, pt.y);
-      const w = Math.abs(pt.x - start.x);
-      const h = Math.abs(pt.y - start.y);
-      redrawAnnotations(undefined, new DOMRect(minX, minY, w, h));
+      redrawAnnotations(undefined, dragBounds(start, pt));
     } else if (annotationMode === 'move') {
       const target = moveTargetRef.current;
       const startPdfPoint = moveStartPdfRef.current;
@@ -433,12 +465,16 @@ function PageView({
       dragStartRef.current = null;
       dragCurrentRef.current = null;
       if (!start) return;
-      const minX = Math.min(start.x, pt.x);
-      const minY = Math.min(start.y, pt.y);
-      const maxX = Math.max(start.x, pt.x);
-      const maxY = Math.max(start.y, pt.y);
-      if (maxX - minX < 2 || maxY - minY < 2) return;
-      const bounds = canvasRectToPdfBounds(minX, minY, maxX, maxY, scale, pdfHeight);
+      const rect = dragBounds(start, pt);
+      if (rect.width < 2 || rect.height < 2) return;
+      const bounds = canvasRectToPdfBounds(
+        rect.left,
+        rect.top,
+        rect.right,
+        rect.bottom,
+        scale,
+        pdfHeight
+      );
       if (annotationMode === 'highlight') {
         onAnnotationAdded({
           id: newAnnotationId(),
@@ -542,6 +578,7 @@ function PageView({
           width: cssWidth,
           height: cssHeight,
           pointerEvents: 'none',
+          filter: darkPages ? 'invert(0.905)' : undefined,
         }}
       />
       {readOnlyPageAnnotations.length > 0 && (
@@ -576,6 +613,7 @@ function PageView({
         meta={meta}
         zoomLevel={zoomLevel}
         keyboardEnabled={markerKeyboardEnabled}
+        darkPages={darkPages}
         pulsing={pulsingMarkers}
         onPress={onMarkerPress}
       />
@@ -700,6 +738,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
     displayMode = 'continuous',
     page: propPage,
     backgroundColor = '#f0f0f0',
+    darkPages = false,
     annotations: annotationsProp,
     markers: markersProp,
     onMarkerPress,
@@ -1836,6 +1875,7 @@ export default function ExpoPdfMarkupView(props: ExpoPdfMarkupViewProps) {
       : Math.max(0, Math.min(1, readOnlyAnnotationsOpacity)),
     annotationMode,
     annotationColor,
+    darkPages,
     annotationLineWidth,
     stampText,
     stampSize,

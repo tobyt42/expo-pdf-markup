@@ -125,6 +125,31 @@ export default function App() {
 }
 ```
 
+### Dark pages
+
+Set `darkPages={true}` to display light content on dark grey paper (`#181818`). The colours
+inside the PDF, including embedded annotations and images, are inverted with reduced contrast.
+Their hue changes (for example blue becomes orange). Editable and read-only annotations and
+markers retain their hue and are lightened where necessary. Highlights remain translucent,
+and the annotation colours returned to the host app and the PDF file itself stay unchanged.
+The host app controls `backgroundColor` separately and can toggle `darkPages` while reading
+without changing the page, position or zoom. The default is `false`. Dark pages work on Android,
+web and iOS 16 or later. On iOS 15 the document remains light. Android uses the system
+`PdfRenderer`, which can omit embedded annotations (observed with embedded ink on Android 14)
+in both light and dark mode.
+
+To show matching swatches in an annotation colour picker, use the exported function:
+
+```tsx
+import { darkPageAnnotationColor } from '@tobyt/expo-pdf-markup';
+
+const displayedColor = darkPages ? darkPageAnnotationColor('#4A126A') : '#4A126A';
+```
+
+The function accepts hex colours with 3, 4, 6 or 8 digits (alpha last), returns full-length
+upper-case hex, and leaves other strings unchanged. Keep using the original colour when
+setting `annotationColor` or storing annotations.
+
 ### Navigate to an exact point and save a position
 
 On iOS, Android and web, attach an `ExpoPdfMarkupViewRef` to navigate within a page in

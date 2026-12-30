@@ -7,6 +7,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorMatrixColorFilter
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
@@ -79,6 +80,25 @@ class ContinuousPdfView(context: Context) : View(context) {
     private var contentWidth = 0f
     private val pageGap = (8 * resources.displayMetrics.density).toInt()
     var pageBackgroundColor = Color.rgb(235, 235, 235)
+
+    /** The filter is applied only when drawing the bitmap; changing it never re-lays out pages. */
+    var darkPages = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    private val darkPagePaint = Paint().apply {
+        colorFilter = ColorMatrixColorFilter(
+            floatArrayOf(
+                -0.81f, 0f, 0f, 0f, 230.775f,
+                0f, -0.81f, 0f, 0f, 230.775f,
+                0f, 0f, -0.81f, 0f, 230.775f,
+                0f, 0f, 0f, 1f, 0f
+            )
+        )
+    }
 
     private var currentScale = 1f
     private var minScale = 1f
@@ -325,7 +345,7 @@ class ContinuousPdfView(context: Context) : View(context) {
         // Draw live ink preview (in screen coordinates)
         if (isDrawingInk && currentInkPoints.size > 1) {
             val paint = Paint().apply {
-                color = AnnotationSerializer.colorFromHex(annotationColor)
+                color = DarkPageColors.annotationPaint(annotationColor, darkPages)
                 strokeWidth = annotationLineWidth * currentScale
                 style = Paint.Style.STROKE
                 isAntiAlias = true
@@ -339,9 +359,10 @@ class ContinuousPdfView(context: Context) : View(context) {
         if (isDragging && dragStartPoint != null && dragCurrentPoint != null) {
             val startSP = dragStartPoint!!
             val curSP = dragCurrentPoint!!
+            val previewAlpha = if (annotationMode == "highlight") 80 else 255
             val paint = Paint().apply {
-                color = AnnotationSerializer.colorFromHex(annotationColor)
-                alpha = if (annotationMode == "highlight") 80 else 255
+                color = DarkPageColors.annotationPaint(annotationColor, darkPages)
+                alpha = DarkPageColors.markupAlpha(color, previewAlpha, darkPages)
                 style = if (annotationMode == "highlight") Paint.Style.FILL else Paint.Style.STROKE
                 strokeWidth = if (annotationMode == "underline") 1f * currentScale else 0f
                 isAntiAlias = true
@@ -379,7 +400,7 @@ class ContinuousPdfView(context: Context) : View(context) {
             val page = markerPageBounds(placement.marker.page) ?: continue
             canvas.save()
             canvas.clipRect(page.x, page.y, page.x + page.width, page.y + page.height)
-            markerRenderer.draw(canvas, placement, pulse)
+            markerRenderer.draw(canvas, placement, pulse, darkPages)
             canvas.restore()
         }
         if (animate) {
@@ -435,7 +456,12 @@ class ContinuousPdfView(context: Context) : View(context) {
     private fun drawPage(canvas: Canvas, i: Int, renderedAnnotations: List<AnnotationModel>) {
         canvas.save()
         canvas.translate(pageXOffsets[i], 0f)
-        canvas.drawBitmap(pageBitmaps[i], 0f, pageYOffsets[i], null)
+        canvas.drawBitmap(
+            pageBitmaps[i],
+            0f,
+            pageYOffsets[i],
+            if (darkPages) darkPagePaint else null
+        )
         AnnotationRenderer.drawAnnotations(
             canvas,
             layers.readOnly,
@@ -444,7 +470,8 @@ class ContinuousPdfView(context: Context) : View(context) {
             renderScales[i],
             pageHeights[i],
             context,
-            opacity = layers.readOnlyOpacity
+            opacity = layers.readOnlyOpacity,
+            darkPages = darkPages
         )
         AnnotationRenderer.drawAnnotations(
             canvas,
@@ -453,7 +480,8 @@ class ContinuousPdfView(context: Context) : View(context) {
             pageYOffsets[i],
             renderScales[i],
             pageHeights[i],
-            context
+            context,
+            darkPages = darkPages
         )
         if (annotationMode == "move" || annotationMode == "eraser") {
             AnnotationRenderer.drawEditingAffordances(

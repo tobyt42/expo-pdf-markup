@@ -7,6 +7,7 @@ import type {
   InkPointFormat,
 } from '../ExpoPdfMarkup.types';
 import { parseAnnotations } from '../parseAnnotations';
+import { darkPageCssColor } from './darkPages';
 import type { PdfPageMeta } from './types';
 
 // ---------------------------------------------------------------------------
@@ -250,6 +251,7 @@ export function drawAnnotationsOnCanvas(
   meta: PdfPageMeta,
   options: {
     opacity?: number;
+    darkPages?: boolean;
     highlightAnnotations?: boolean;
     highlightColor?: string;
     previewAnnotationId?: string | null;
@@ -270,11 +272,12 @@ export function drawAnnotationsOnCanvas(
   ctx.save();
   ctx.globalAlpha = opacity;
   for (const annotation of pageAnnotations) {
+    const color = options.darkPages ? darkPageCssColor(annotation.color) : annotation.color;
     switch (annotation.type) {
       case 'ink': {
         const paths = annotation.paths ?? [];
         ctx.save();
-        ctx.strokeStyle = annotation.color;
+        ctx.strokeStyle = color;
         ctx.lineWidth = (annotation.lineWidth ?? 2) * scale;
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -299,7 +302,7 @@ export function drawAnnotationsOnCanvas(
         const rect = pdfBoundsToCanvas(bounds, scale, pdfHeight);
         ctx.save();
         ctx.globalAlpha = (annotation.alpha ?? 0.5) * opacity;
-        ctx.fillStyle = annotation.color;
+        ctx.fillStyle = color;
         ctx.fillRect(rect.x, rect.y, rect.width, rect.height);
         ctx.restore();
         break;
@@ -312,7 +315,7 @@ export function drawAnnotationsOnCanvas(
         const bottom = (pdfHeight - bounds.y) * scale;
         const right = left + bounds.width * scale;
         ctx.save();
-        ctx.strokeStyle = annotation.color;
+        ctx.strokeStyle = color;
         ctx.lineWidth = scale;
         ctx.beginPath();
         ctx.moveTo(left, bottom);
@@ -328,7 +331,7 @@ export function drawAnnotationsOnCanvas(
         if (!bounds || !text) break;
         const fontSize = (annotation.fontSize ?? 16) * scale;
         ctx.save();
-        ctx.fillStyle = annotation.color;
+        ctx.fillStyle = color;
         ctx.font = `${fontSize}px ${annotation.fontFamily ?? 'sans-serif'}`;
         const canvasTop = (pdfHeight - bounds.y - bounds.height) * scale;
         ctx.fillText(text, bounds.x * scale, canvasTop + fontSize);
@@ -340,7 +343,7 @@ export function drawAnnotationsOnCanvas(
         if (!bounds || !annotation.text) break;
         const rect = pdfBoundsToCanvas(bounds, scale, pdfHeight);
         ctx.save();
-        ctx.fillStyle = annotation.color;
+        ctx.fillStyle = color;
         ctx.font = `${rect.height * 0.7}px sans-serif`;
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
@@ -362,7 +365,8 @@ export function drawAnnotationsOnCanvas(
     if (!bounds) continue;
     const rect = pdfBoundsToCanvas(bounds, scale, pdfHeight);
     ctx.save();
-    ctx.strokeStyle = options.highlightColor ?? '#0A84FF';
+    const outlineColor = options.highlightColor ?? '#0A84FF';
+    ctx.strokeStyle = options.darkPages ? darkPageCssColor(outlineColor) : outlineColor;
     ctx.lineWidth = 1.5;
     ctx.setLineDash([6, 4]);
     ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
