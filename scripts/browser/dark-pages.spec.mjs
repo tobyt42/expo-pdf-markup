@@ -24,7 +24,10 @@ async function pixels(page, points) {
 
 function near(actual, expected, tolerance = 2) {
   for (let channel = 0; channel < 3; channel++) {
-    expect(Math.abs(actual[channel] - expected[channel])).toBeLessThanOrEqual(tolerance);
+    expect(
+      Math.abs(actual[channel] - expected[channel]),
+      `pixel ${actual}, expected ${expected}`
+    ).toBeLessThanOrEqual(tolerance);
   }
 }
 
@@ -99,8 +102,10 @@ test('dark pages render actual paper, ink, annotations, markers, and highlights'
   const forward = page.getByRole('button', { name: 'Go to target marker' });
   const filled = forward.locator('[data-pdf-marker-circle]');
   const filledBounds = await filled.boundingBox();
+  // Sample the upper-left interior, safely away from the arrow's antialiased
+  // strokes at the small fit-to-page scale on both macOS and Linux.
   const filledPixel = await pixels(page, [
-    { x: filledBounds.x + filledBounds.width / 2, y: filledBounds.y + filledBounds.height * 0.22 },
+    { x: filledBounds.x + filledBounds.width * 0.3, y: filledBounds.y + filledBounds.height * 0.3 },
   ]);
   near(filledPixel[0], [139, 184, 231]);
   await expect(filled).toHaveCSS('color', 'rgb(0, 0, 0)');
@@ -143,7 +148,8 @@ test('dark pages render actual paper, ink, annotations, markers, and highlights'
   const circle = await marker.locator('[data-pdf-marker-circle]').boundingBox();
   const label = await marker.getByText('Go to start', { exact: true }).boundingBox();
   const markerPixels = await pixels(page, [
-    { x: circle.x + circle.width / 2, y: circle.y + circle.height * 0.22 },
+    // The back arrow is mirrored; sample the upper-right interior away from its strokes.
+    { x: circle.x + circle.width * 0.7, y: circle.y + circle.height * 0.3 },
     { x: label.x + label.width / 2, y: label.y + 1 },
     { x: circle.x + circle.width / 2, y: circle.y + circle.width / 28 },
   ]);
