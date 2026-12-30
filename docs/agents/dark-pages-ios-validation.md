@@ -67,3 +67,23 @@ are unavailable there.
 
 - Physical iPhone and iPad devices, including touch and Pencil, navigating and zooming.
 - A real scan on grey or yellowed paper.
+
+## Tile-cache regression from CI
+
+The iOS 26.5 CI run 52851773105 on iPhone 17 Pro failed
+`ReadOnlyAnnotationTests.testOpacityFadesAllTypesAndDuplicateIDsAndInvalidJSONClears`.
+The original full-opacity and post-clear images were byte-for-byte identical. The restored
+highlight coverage was 1.5 times the initial coverage, and the 4× zoom attachment showed
+previously cleared text and highlight pixels beneath the new ink stroke. All other tests passed.
+
+The unchanged integration reproduced all ten assertions on the iPhone 17 Pro simulator on
+iOS 26.4, three times in a row. The first run reproduced the CI pixel values exactly. The new
+shared reconciliation helper had committed its Core Animation transaction before the updated
+cache was assigned to the overlay, allowing reentrant viewport/layout updates to attach tiles
+that were then dropped from the cache. Paper and annotation tile caches now own their layer
+entries before attachment/removal, and the enclosing transaction commits once both caches
+are up to date. The existing pixel test also verifies that the attached light-page tile layers
+match the cache entries after every opacity and content change and after zoom.
+
+With the corrected cache, all three iterations of the strengthened test passed on the same
+local simulator. TypeScript QA passed all 612 Jest cases.
