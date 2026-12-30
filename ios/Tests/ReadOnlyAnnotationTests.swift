@@ -152,14 +152,19 @@ final class ReadOnlyAnnotationTests: XCTestCase {
     view.loadReadOnlyAnnotations(from: json(marks))
     let center = CGPoint(x: 300, y: 420)
     let full = try harness.render(zoom: 1, centeredOn: center)
+    assertTrackedTiles(in: harness)
     view.setReadOnlyAnnotationsOpacity(0.35)
     let faded = try snapshotAfterChange(view)
+    assertTrackedTiles(in: harness)
     view.setReadOnlyAnnotationsOpacity(-2)
     let hidden = try snapshotAfterChange(view)
+    assertTrackedTiles(in: harness)
     view.setReadOnlyAnnotationsOpacity(2)
     let restored = try snapshotAfterChange(view)
+    assertTrackedTiles(in: harness)
     view.loadReadOnlyAnnotations(from: "invalid")
     let cleared = try snapshotAfterChange(view)
+    assertTrackedTiles(in: harness)
     attach(full, name: "All read-only annotation types at opacity 1")
     attach(faded, name: "All read-only annotation types at opacity 0.35")
     attach(cleared, name: "Unreadable JSON clears read-only layer")
@@ -185,6 +190,7 @@ final class ReadOnlyAnnotationTests: XCTestCase {
     view.loadReadOnlyAnnotations(from: json([ink("sharp", from: 200, to: 400, y: 420, width: 2)]))
     view.setReadOnlyAnnotationsOpacity(1)
     let zoomed = try harness.render(zoom: 4, centeredOn: center)
+    assertTrackedTiles(in: harness)
     attach(zoomed, name: "Read-only ink at 4x zoom")
     let probe = try harness.pixelRect(of: CGRect(x: 280, y: 412, width: 40, height: 16))
     let profile = try InkSharpness.measure(zoomed, region: probe, stroke: .horizontal)
@@ -262,6 +268,16 @@ final class ReadOnlyAnnotationTests: XCTestCase {
       XCTAssertGreaterThan(try coverage(image, in: region), 50)
       XCTAssertTrue(try XCTUnwrap(AnnotationSerializer.deserialize(from: view.serializeCurrentAnnotations()))
         .annotations.isEmpty)
+    }
+  }
+
+  /// A stale annotation tile can continue drawing even after the set is cleared.
+  @MainActor private func assertTrackedTiles(in harness: InkRenderHarness, file: StaticString = #filePath,
+                                             line: UInt = #line) {
+    for overlay in harness.inkOverlays {
+      XCTAssertEqual(Set((overlay.layer.sublayers ?? []).map(ObjectIdentifier.init)),
+                     Set(overlay.tileLayers.map(ObjectIdentifier.init)),
+                     "Every light-page tile must be owned by the annotation cache", file: file, line: line)
     }
   }
 

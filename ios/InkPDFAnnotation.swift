@@ -150,21 +150,21 @@ final class InkPageOverlayView: UIView {
   private let readOnlyLayer: ReadOnlyAnnotationLayer
   private var darkPages: Bool
   private let darkPainter = DarkPagePainter()
-  private var darkTiles: [InkTileKey: CALayer] = [:]
+  private let darkTiles = InkTileCache()
   private var hiddenEditableAnnotations: [PDFAnnotation] = []
   private var registeredPage: ObjectIdentifier?
   private var reloadScheduled = false
   private let painter = InkTilePainter()
   /// The strokes `painter` draws, by annotation, to redraw only the tiles a change touches.
   private var strokesByAnnotation: [ObjectIdentifier: InkStroke] = [:]
-  private var tiles: [InkTileKey: CALayer] = [:]
+  private let tiles = InkTileCache()
   private var tileScale: CGFloat = 0
   private var observations: [NSKeyValueObservation] = []
   private weak var observedPDFView: PDFView?
 
   /// The tile layers currently on the page, for tests and diagnostics.
   var tileLayers: [CALayer] {
-    Array(tiles.values)
+    Array(tiles.layers.values)
   }
 
   init(page: PDFPage, readOnlyLayer: ReadOnlyAnnotationLayer, darkPages: Bool = false) {
@@ -246,7 +246,7 @@ final class InkPageOverlayView: UIView {
     if reloadAnnotationContent() {
       // The layer contents (including opacity) changed. Repaint existing tiles;
       // updateTiles creates/removes tiles only where the new geometry needs them.
-      tiles.values.forEach { $0.setNeedsDisplay() }
+      tiles.layers.values.forEach { $0.setNeedsDisplay() }
     }
 
     let pageBox = page?.bounds(for: .cropBox) ?? .zero
@@ -256,7 +256,7 @@ final class InkPageOverlayView: UIView {
       removeAllTiles()
     } else if !changed.isNull {
       let dirty = painter.overlayRect(ofPageRect: changed)
-      for tile in tiles.values where tile.frame.intersects(dirty) {
+      for tile in tiles.layers.values where tile.frame.intersects(dirty) {
         tile.setNeedsDisplay()
       }
     }
@@ -385,13 +385,11 @@ final class InkPageOverlayView: UIView {
   }
 
   private func removeAllTiles() {
-    tiles.values.forEach { $0.removeFromSuperlayer() }
     tiles.removeAll()
     removeDarkTiles()
   }
 
   private func removeDarkTiles() {
-    darkTiles.values.forEach { $0.removeFromSuperlayer() }
     darkTiles.removeAll()
   }
 
@@ -428,17 +426,21 @@ final class InkPageOverlayView: UIView {
       removeAllTiles()
       return
     }
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    defer { CATransaction.commit() }
     if darkPages {
       darkPainter.pageToOverlay = painter.pageToOverlay
-      darkTiles = reconcileTiles(darkTiles, wanted: tileKeys(in: visible, side: side),
-                                 scale: scale, side: side, delegate: darkPainter, opaque: true)
+      darkTiles.reconcile(wanted: tileKeys(in: visible, side: side), scale: scale, side: side,
+                          delegate: darkPainter, opaque: true, parent: layer, bounds: bounds)
     }
     var wanted = Set<InkTileKey>()
     for paintedBounds in painter.paintedBounds {
       let area = painter.overlayRect(ofPageRect: paintedBounds).intersection(visible)
       wanted.formUnion(tileKeys(in: area, side: side))
     }
-    tiles = reconcileTiles(tiles, wanted: wanted, scale: scale, side: side, delegate: painter, opaque: false)
+    tiles.reconcile(wanted: wanted, scale: scale, side: side, delegate: painter, opaque: false,
+                    parent: layer, bounds: bounds)
   }
 
   private func tileKeys(in area: CGRect, side: CGFloat) -> Set<InkTileKey> {
@@ -450,33 +452,6 @@ final class InkPageOverlayView: UIView {
       }
     }
     return keys
-  }
-
-  /// Reconcile each cache independently so annotation edits don't rerender paper tiles.
-  private func reconcileTiles(_ existing: [InkTileKey: CALayer], wanted: Set<InkTileKey>, scale: CGFloat,
-                              side: CGFloat, delegate: CALayerDelegate, opaque: Bool) -> [InkTileKey: CALayer] {
-    var result = existing
-    for (key, tile) in existing where !wanted.contains(key) {
-      tile.removeFromSuperlayer()
-      result[key] = nil
-    }
-    CATransaction.begin()
-    CATransaction.setDisableActions(true)
-    for key in wanted where result[key] == nil {
-      let tile = CALayer()
-      tile.delegate = delegate
-      tile.contentsScale = scale
-      tile.isOpaque = opaque
-      tile.needsDisplayOnBoundsChange = false
-      tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
-        .intersection(bounds)
-      tile.zPosition = opaque ? -1 : 0
-      layer.addSublayer(tile)
-      tile.setNeedsDisplay()
-      result[key] = tile
-    }
-    CATransaction.commit()
-    return result
   }
 
   @objc private func inkPageDidChange(_ notification: Notification) {
@@ -497,6 +472,40 @@ final class InkPageOverlayView: UIView {
 private struct InkTileKey: Hashable {
   let column: Int
   let row: Int
+}
+
+/// Independent ownership of paper and annotation tiles. Core Animation can synchronously
+/// re-enter viewport/layout updates, so the cache must track a tile before it is attached
+/// or removed and before the enclosing transaction commits.
+private final class InkTileCache {
+  private(set) var layers: [InkTileKey: CALayer] = [:]
+
+  func removeAll() {
+    let removed = layers.values
+    layers.removeAll()
+    removed.forEach { $0.removeFromSuperlayer() }
+  }
+
+  func reconcile(wanted: Set<InkTileKey>, scale: CGFloat, side: CGFloat, delegate: CALayerDelegate,
+                 opaque: Bool, parent: CALayer, bounds: CGRect) {
+    for (key, tile) in layers where !wanted.contains(key) {
+      layers[key] = nil
+      tile.removeFromSuperlayer()
+    }
+    for key in wanted where layers[key] == nil {
+      let tile = CALayer()
+      tile.delegate = delegate
+      tile.contentsScale = scale
+      tile.isOpaque = opaque
+      tile.needsDisplayOnBoundsChange = false
+      tile.frame = CGRect(x: CGFloat(key.column) * side, y: CGFloat(key.row) * side, width: side, height: side)
+        .intersection(bounds)
+      tile.zPosition = opaque ? -1 : 0
+      layers[key] = tile
+      parent.addSublayer(tile)
+      tile.setNeedsDisplay()
+    }
+  }
 }
 
 /// Draws the overlay's strokes into whichever tile Core Animation displays. Tiles are plain
