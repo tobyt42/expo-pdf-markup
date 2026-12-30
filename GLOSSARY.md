@@ -6,6 +6,9 @@ Displaying PDFs and letting people mark them up, with annotations exchanged as J
 The app that embeds this library and stores its annotation sets, such as the Choir App.
 _Avoid_: consumer (outside the term Consumer-visible change), client app
 
+**Dark pages**:
+An optional presentation of a PDF that converts white paper to dark grey and black content to light grey, and lightens the displayed colours of annotations and markers while retaining their stored colours.
+
 ## Annotations
 
 **Annotation set**:

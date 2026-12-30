@@ -217,6 +217,10 @@ function zoomIn() {
   finishAnimations();
 }
 
+function emitted(onAnnotationsChanged: jest.Mock): Annotation[] {
+  return JSON.parse(onAnnotationsChanged.mock.calls.at(-1)![0].nativeEvent.annotations).annotations;
+}
+
 function reportedPages(onPageChanged: jest.Mock): number[] {
   return onPageChanged.mock.calls.map((call) => call[0].nativeEvent.page);
 }
@@ -2058,6 +2062,76 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
     });
   });
 
+  it.each(['continuous', 'book'] as const)(
+    'switches dark pages at the same position and keeps drawing original colours in %s mode',
+    async (displayMode) => {
+      setPageCount(3, 400, 800);
+      const ref = createRef<ExpoPdfMarkupViewRef>();
+      const onLoadComplete = jest.fn();
+      const onPageChanged = jest.fn();
+      const onAnnotationsChanged = jest.fn();
+      const props = {
+        ref,
+        displayMode,
+        onLoadComplete,
+        onPageChanged,
+        onAnnotationsChanged,
+        annotationColor: '#4A126A',
+        annotationMode: 'ink' as const,
+        backgroundColor: '#123456',
+      };
+      await render(props);
+      installPositionGeometry();
+      zoomIn();
+      let result!: Promise<boolean>;
+      await act(async () => {
+        result = ref.current!.showPoint({ page: 1, point: { x: 350, y: 350 }, topInset: 10 });
+      });
+      expect(await result).toBe(true);
+      const position = await ref.current!.getPosition();
+      expect(position?.page).toBe(1);
+      expect(position?.zoom).toBeGreaterThan(1);
+      const page = view().querySelector('[data-pdf-page="1"]')!;
+      const pdf = page.querySelector<HTMLCanvasElement>('[data-pdf-layer="pdf"]')!;
+      const canvas = page.querySelector<HTMLCanvasElement>('[data-pdf-layer="annotations"]')!;
+      expect(pdf.style.filter).toBe('');
+      onLoadComplete.mockClear();
+      onPageChanged.mockClear();
+      onAnnotationsChanged.mockClear();
+      await render({ ...props, darkPages: true });
+      expect(await ref.current!.getPosition()).toEqual(position);
+      expect(view().style.backgroundColor).toBe('rgb(18, 52, 86)');
+      expect(pdf.style.filter).toBe('invert(0.905)');
+      expect(canvas.style.filter).toBe('');
+      expect(onLoadComplete).not.toHaveBeenCalled();
+      expect(onPageChanged).not.toHaveBeenCalled();
+      expect(onAnnotationsChanged).not.toHaveBeenCalled();
+      drag(100, 200, 150, canvas);
+      expect(emitted(onAnnotationsChanged)).toEqual([
+        expect.objectContaining({ type: 'ink', page: 1, color: '#4A126A' }),
+      ]);
+      await render({ ...props, darkPages: false });
+      expect(pdf.style.filter).toBe('');
+      expect(await ref.current!.getPosition()).toEqual(position);
+      expect(onAnnotationsChanged).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('lets two views of the same PDF display different page colours', async () => {
+    await act(async () => {
+      root.render(
+        <>
+          <ExpoPdfMarkupView source="test.pdf" darkPages />
+          <ExpoPdfMarkupView source="test.pdf" />
+        </>
+      );
+    });
+    await flush();
+    const [dark, light] = Array.from(container.children);
+    expect(dark!.querySelector<HTMLCanvasElement>('canvas')!.style.filter).toBe('invert(0.905)');
+    expect(light!.querySelector<HTMLCanvasElement>('canvas')!.style.filter).toBe('');
+  });
+
   describe('read-only annotations', () => {
     const setJson = (...annotations: Annotation[]) => JSON.stringify({ version: 1, annotations });
     const readonly: Annotation = {
@@ -2135,6 +2209,35 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
         view().querySelectorAll<HTMLCanvasElement>(`[data-pdf-page="${page}"] canvas`)
       ).flatMap((canvas) => canvasPaints.get(canvas) ?? []);
     }
+
+    it.each(['continuous', 'book'] as const)(
+      'lightens both annotation layers and previews without changing stored colours in %s mode',
+      async (displayMode) => {
+        const onAnnotationsChanged = jest.fn();
+        await render({
+          displayMode,
+          darkPages: true,
+          annotationMode: 'ink',
+          annotationColor: '#000000',
+          annotations: setJson({ ...editable, alpha: 0.5, color: '#A9CDEF' }),
+          readOnlyAnnotations: setJson({ ...readonly, color: '#4A126A' }),
+          onAnnotationsChanged,
+        });
+        expect(pagePaints()).toEqual([
+          { kind: 'stroke', color: '#D5A6F0', alpha: 1 },
+          { kind: 'fillRect', color: '#A9CDEF', alpha: 0.5 },
+        ]);
+        const canvas = editableCanvas();
+        pointer('pointerdown', 20, 40, canvas);
+        pointer('pointermove', 40, 60, canvas);
+        expect(pagePaints()).toContainEqual({ kind: 'stroke', color: '#EDEDED', alpha: 1 });
+        pointer('pointerup', 40, 60, canvas);
+        expect(emitted(onAnnotationsChanged)).toEqual([
+          expect.objectContaining({ color: '#A9CDEF' }),
+          expect.objectContaining({ color: '#000000', type: 'ink' }),
+        ]);
+      }
+    );
 
     it.each(['continuous', 'book'] as const)(
       'draws read-only ink beneath editable markup with the same id in %s mode',
@@ -2268,11 +2371,6 @@ describeDom('ExpoPdfMarkupView (web) book mode', () => {
 
     function editableCanvas(): HTMLCanvasElement {
       return view().querySelector('[data-pdf-page="0"] [data-pdf-layer="annotations"]')!;
-    }
-
-    function emitted(onAnnotationsChanged: jest.Mock): Annotation[] {
-      return JSON.parse(onAnnotationsChanged.mock.calls.at(-1)![0].nativeEvent.annotations)
-        .annotations;
     }
 
     it('draws and erases only editable marks, even where layers share an id', async () => {

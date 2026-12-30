@@ -19,6 +19,7 @@ describe('public API surface', () => {
     // setPdfJsWasmUrl / setPdfJsWorkerSrc are no-ops on native (keys are sorted)
     expect(nonTypeExports).toEqual([
       'ExpoPdfMarkupView',
+      'darkPageAnnotationColor',
       'parseAnnotations',
       'setPdfJsWasmUrl',
       'setPdfJsWorkerSrc',

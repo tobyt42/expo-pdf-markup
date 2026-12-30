@@ -207,6 +207,12 @@ export type ExpoPdfMarkupViewProps = {
   page?: number;
   /** Background colour shown behind the PDF pages. */
   backgroundColor?: string;
+  /**
+   * Show light content on dark paper, lightening annotations and markers while
+   * retaining their stored colours. Colours inside the PDF are inverted, changing
+   * their hue. Can change while reading. Defaults to false; has no effect on iOS 15.
+   */
+  darkPages?: boolean;
   /** Serialised {@link MarkersData} JSON. Updates live; an empty or invalid set clears markers. */
   markers?: string;
   /** Fired when a pressable marker is tapped, ahead of page navigation and annotation tools. */

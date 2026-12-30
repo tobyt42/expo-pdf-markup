@@ -65,12 +65,31 @@ const READ_ONLY_SAMPLE: AnnotationsData = {
   ],
 };
 
+// Isolated wide strokes let the browser and native example check their displayed colours.
+const DARK_PAGE_SAMPLE: AnnotationsData = {
+  version: 1,
+  annotations: ['#000000', '#4A126A', '#A9CDEF'].map((color, i) => ({
+    id: `dark-page-stroke-${i}`,
+    type: 'ink',
+    page: 0,
+    color,
+    lineWidth: 18,
+    paths: [
+      [
+        { x: 80 + i * 160, y: 540 },
+        { x: 180 + i * 160, y: 540 },
+      ],
+    ],
+  })),
+};
+
 // Book controls: scripts/generate_sample_pdfs.py.
 // Annotation controls: scripts/generate_annotation_pdfs.py.
 const DOCUMENTS: (SampleDocument & { module: number })[] = [
   { id: 'test', label: 'Test (2 pages)', module: require('./assets/test.pdf') },
   { id: 'book', label: 'Book sample (6 pages)', module: require('./assets/book-sample.pdf') },
   { id: 'single', label: 'Single page', module: require('./assets/single-page.pdf') },
+  { id: 'dark-pages', label: 'Dark pages regression', module: require('./assets/dark-pages.pdf') },
   {
     id: 'annotation-scan',
     label: 'Scan regression (6 pages)',
@@ -144,7 +163,9 @@ export default function App() {
           hasReadOnlyAnnotations={hasReadOnlyAnnotations}
           onToggleReadOnlySample={() =>
             setReadOnlyAnnotations(
-              hasReadOnlyAnnotations ? EMPTY_ANNOTATIONS : JSON.stringify(READ_ONLY_SAMPLE)
+              hasReadOnlyAnnotations
+                ? EMPTY_ANNOTATIONS
+                : JSON.stringify(documentId === 'dark-pages' ? DARK_PAGE_SAMPLE : READ_ONLY_SAMPLE)
             )
           }
           onSwapAnnotationLayers={() => {
