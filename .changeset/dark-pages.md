@@ -2,4 +2,4 @@
 "@tobyt/expo-pdf-markup": minor
 ---
 
-Add optional dark pages on iOS 16+, Android and web, with readable annotations and markers and an exported `darkPageAnnotationColor` helper for matching colour pickers. Host apps must rebuild their native apps to use the new native prop.
+Add dark page display with the `darkPages` prop on iOS 16+, Android and web. Annotations and markers remain readable, and the exported `darkPageAnnotationColor` helper lets apps match their colour pickers.
